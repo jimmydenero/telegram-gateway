@@ -20,6 +20,11 @@ limitations below should inform deployment decisions.
   service-message text. Fake TDLib fixtures cover snapshots, updates, coalescing and API
   scope filtering. These additions are unverified against a live account.
 
+- **Senders' profile photos**, new: a user sender carries their small profile photo
+  (`sender.photo`, [events.md](events.md#sender)), served by `GET /v1/media` to whoever may
+  read the chat, so an app can draw each group member's face. Fake TDLib fixtures only;
+  unverified against a live account.
+
 - **Building from source**: TDLib at a pinned commit, the Swift package (`GatewayDaemon`,
   `tgw`), and the menu bar app. See [development.md](development.md) and [app.md](app.md).
 - **The gateway service**: runs in the foreground or as a LaunchAgent, keeps its data in one
