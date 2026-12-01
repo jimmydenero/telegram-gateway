@@ -21,11 +21,18 @@ public enum Fixtures {
 
     // MARK: Users and chats
 
-    public static func user(id: Int64, first: String, last: String = "", username: String? = nil, bot: Bool = false) -> JSONBox {
+    public static func user(id: Int64, first: String, last: String = "", username: String? = nil, bot: Bool = false, photoUniqueId: String? = nil) -> JSONBox {
         var object: JSONObject = [
             "@type": "user", "id": id, "first_name": first, "last_name": last, "phone_number": "",
             "type": ["@type": bot ? "userTypeBot" : "userTypeRegular"],
         ]
+        if let photoUniqueId {
+            object["profile_photo"] = [
+                "@type": "profilePhoto", "id": 7001, "has_animation": false, "is_personal": false,
+                "small": file(id: 93, remoteId: "small-\(photoUniqueId)", uniqueId: photoUniqueId, size: 6144),
+                "big": file(id: 94, remoteId: "big-\(photoUniqueId)", uniqueId: "b\(photoUniqueId)", size: 40960),
+            ]
+        }
         if let username {
             object["usernames"] = ["@type": "usernames", "active_usernames": [username], "disabled_usernames": [], "editable_username": username]
         }

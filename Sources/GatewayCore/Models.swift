@@ -197,13 +197,17 @@ public struct Sender: Codable, Sendable, Equatable {
     public var username: String?
     /// Present only for `user`.
     public var isBot: Bool?
+    /// A user's own profile photo at Telegram's small size (160×160), or nil when they have none or
+    /// it is hidden from this account. Only for `user`.
+    public var photo: ChatPhoto?
 
-    public init(type: Kind, id: Int64, displayName: String, username: String?, isBot: Bool?) {
+    public init(type: Kind, id: Int64, displayName: String, username: String?, isBot: Bool?, photo: ChatPhoto? = nil) {
         self.type = type
         self.id = id
         self.displayName = displayName
         self.username = username
         self.isBot = isBot
+        self.photo = photo
     }
 
     public var json: JSONValue {
@@ -213,7 +217,10 @@ public struct Sender: Codable, Sendable, Equatable {
             "display_name": .string(displayName),
             "username": .optional(username),
         ]
-        if type == .user { object["is_bot"] = .bool(isBot ?? false) }
+        if type == .user {
+            object["is_bot"] = .bool(isBot ?? false)
+            object["photo"] = photo?.json ?? .null
+        }
         return .object(object)
     }
 }

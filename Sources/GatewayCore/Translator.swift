@@ -63,6 +63,9 @@ public actor Translator {
     private let tdlib: any TDLibRequesting
     private var chatCache: [Int64: ChatInfo] = [:]
     private var userCache: [Int64: Sender] = [:]
+    /// Each cached user's profile photo record, indexed with every message they send so `GET /v1/media` serves it
+    /// to whoever may read that chat.
+    private var userPhotos: [Int64: MediaRecord] = [:]
     /// (chat id, message id, edit date) already emitted as `message.edited`, most recent last.
     private var recentEdits: [EditKey] = []
 
@@ -307,6 +310,7 @@ public actor Translator {
         case "updateUser":
             guard let id = update.object("user")?.int64("id") else { return [] }
             userCache.removeValue(forKey: id)
+            userPhotos.removeValue(forKey: id)
             chatCache.removeValue(forKey: id)
             return [.chatChanged(chatId: id)]
 
@@ -390,7 +394,8 @@ public actor Translator {
         let sender = try await translateSender(m.object("sender_id"), fallbackChat: chat)
         let content = m.object("content") ?? [:]
         var (text, entities) = Translator.text(of: content)
-        let (mediaList, records) = Translator.media(of: content)
+        var (mediaList, records) = Translator.media(of: content)
+        if sender.type == .user, let photo = userPhotos[sender.id] { records.append(photo) }
         let publicId = MessageId.toPublic(internalId)
         if text.isEmpty, let service = try await serviceText(content, sender: sender, chat: chat, isOutgoing: m.bool("is_outgoing") ?? false) {
             text = service
@@ -791,15 +796,32 @@ public actor Translator {
             let name = [user.string("first_name"), user.string("last_name")]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
             let isBot = user.object("type")?.type == "userTypeBot"
+            let record = Translator.profilePhotoRecord(user.object("profile_photo"))
+            userPhotos[userId] = record
             sender = Sender(
                 type: .user, id: userId, displayName: name.isEmpty ? "Deleted Account" : name,
-                username: Translator.username(user.object("usernames")), isBot: isBot
+                username: Translator.username(user.object("usernames")), isBot: isBot,
+                photo: record.map { ChatPhoto(mediaId: $0.media.mediaId, width: Translator.profilePhotoSide, height: Translator.profilePhotoSide) }
             )
         } catch is TDLibError {
             sender = Sender(type: .user, id: userId, displayName: "Deleted Account", username: nil, isBot: false)
         }
         userCache[userId] = sender
         return sender
+    }
+
+    /// Telegram's small profile photo is a 160×160 JPEG; TDLib gives no dimensions for it.
+    static let profilePhotoSide = 160
+
+    /// A user's `profilePhoto` at its small size as a media index record (for `GET /v1/media`), or nil when
+    /// there is none or TDLib has no remote file for it yet.
+    static func profilePhotoRecord(_ photo: JSONObject?) -> MediaRecord? {
+        guard let small = photo?.object("small"), let remote = small.object("remote"),
+              let uniqueId = remote.string("unique_id"), !uniqueId.isEmpty, let remoteId = remote.string("id"), !remoteId.isEmpty else { return nil }
+        let size = small.int64("size").flatMap { $0 > 0 ? $0 : nil } ?? small.int64("expected_size").flatMap { $0 > 0 ? $0 : nil }
+        let media = Media(mediaId: Identifiers.mediaId(uniqueId: uniqueId), kind: .photo, mime: "image/jpeg", size: size,
+                          width: profilePhotoSide, height: profilePhotoSide, durationSeconds: nil, fileName: nil)
+        return MediaRecord(media: media, remoteId: remoteId, uniqueId: uniqueId)
     }
 
     /// The first active username, else the editable one; nil when none.
@@ -854,6 +876,7 @@ public actor Translator {
     public func clearCaches() {
         chatCache.removeAll()
         userCache.removeAll()
+        userPhotos.removeAll()
     }
 }
 

@@ -400,7 +400,8 @@ the caption if there is one; `media` is empty, or holds the sticker or file; and
 ## Sender
 
 ```json
-{ "type": "user", "id": "123456789", "display_name": "Grace Hopper", "username": "gracehopper", "is_bot": false }
+{ "type": "user", "id": "123456789", "display_name": "Grace Hopper", "username": "gracehopper", "is_bot": false,
+  "photo": { "media_id": "med_7hQ2…", "width": 160, "height": 160 } }
 ```
 
 ```json
@@ -414,6 +415,7 @@ the caption if there is one; `media` is empty, or holds the sticker or file; and
 | `display_name` | The user's first and last name joined with a space, or the chat's title. Never empty: a user whom Telegram no longer resolves is `"Deleted Account"`, with `is_bot: false`. |
 | `username` | The public handle without `@`, or `null`. |
 | `is_bot` | Present only when `type` is `user`. |
+| `photo` | Present only when `type` is `user`: the user's own profile photo as a reduced [media object](#media-object), `{ "media_id", "width", "height" }`, at Telegram's small size (a 160×160 JPEG), or `null` when they have none or hide it from this account. Fetch it at `GET /v1/media/{media_id}` with `media:read`, like any media of the chat the message is in. It follows a new profile photo once Telegram reports the change. |
 
 ---
 

@@ -176,6 +176,29 @@ import Testing
         ])
     }
 
+    /// A group member's own picture comes with their message, at the small size, and is indexed with the message's
+    /// media so `GET /v1/media` serves it to whoever may read the chat; a member without one has `photo: null`.
+    @Test func aUserSenderCarriesTheirProfilePhoto() async throws {
+        let core = try await Core()
+        await core.tdlib.add(user: Fixtures.user(id: 5150, first: "Grace", last: "Hopper", photoUniqueId: "AQADgrace"))
+        let m = Fixtures.message(chatId: Fixtures.groupId, id: 30, sender: Fixtures.userSender(5150), content: Fixtures.textContent("hi"))
+        guard case .messageNew(let tm) = try await core.translator.translate(update: Fixtures.updateNewMessage(m)).first else {
+            Issue.record("expected messageNew"); return
+        }
+        let mediaId = Identifiers.mediaId(uniqueId: "AQADgrace")
+        #expect(tm.message.sender.photo == ChatPhoto(mediaId: mediaId, width: 160, height: 160))
+        #expect(tm.message.json.objectValue?["sender"]?.objectValue?["photo"]?.objectValue?["media_id"] == .string(mediaId))
+        let record = try #require(tm.media.first { $0.media.mediaId == mediaId })
+        #expect(record.remoteId == "small-AQADgrace" && record.media.kind == .photo && record.media.mime == "image/jpeg")
+
+        let plain = Fixtures.message(chatId: Fixtures.groupId, id: 31, sender: Fixtures.userSender(Fixtures.adaId), content: Fixtures.textContent("hey"))
+        guard case .messageNew(let bare) = try await core.translator.translate(update: Fixtures.updateNewMessage(plain)).first else {
+            Issue.record("expected messageNew"); return
+        }
+        #expect(bare.message.sender.photo == nil && bare.media.isEmpty)
+        #expect(bare.message.json.objectValue?["sender"]?.objectValue?["photo"] == .null)
+    }
+
     @Test func historyIsNewestFirst() async throws {
         let core = try await Core()
         for id in [1, 2, 3] as [Int64] {
