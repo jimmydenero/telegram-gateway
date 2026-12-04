@@ -100,6 +100,11 @@ public struct APIError: Error, Sendable, Equatable, CustomStringConvertible {
 
     public static let payloadTooLarge = APIError(status: 413, code: "payload_too_large", message: "Request body over 64 KiB.")
 
+    /// A file named by `media.file_path` over the gateway's limit for one file.
+    public static func fileTooLarge(max: Int64) -> APIError {
+        APIError(status: 413, code: "payload_too_large", message: "The file is over \(max / 1_048_576) MiB.", details: ["max_bytes": .number(Double(max))])
+    }
+
     public static func rateLimited(retryAfter: Int) -> APIError {
         APIError(
             status: 429, code: "rate_limited", message: "Too many requests; retry after \(retryAfter)s.",
