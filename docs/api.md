@@ -883,14 +883,15 @@ phone, including the app that sent it: deduplicate on the message id if that mat
 | The chat is outside the grant, not monitored, or does not exist | `403 chat_not_granted` |
 | `text` missing (and no `media`) or not a string; `reply_to` not a message id string; an entity outside the text | `400 invalid_request` with `details.field` |
 | `media` invalid: unknown kind, bad base64, a file name with a path in it | `400 invalid_request` with `details.field` |
-| The file is over 20 MiB, or the request body over its limit | `413 payload_too_large` |
+| The file is over 20 MiB (2000 MiB by `file_path`), or the request body over its limit | `413 payload_too_large` |
+| `media.file_path` outside `outbox/`, a link, a folder or empty | `400 invalid_request` with `details.field: "media.file_path"` |
 | `text` empty or only whitespace | `400 invalid_request` with `details.field: "text"`, `details.reason: "empty"` |
 | `text` over 4096 characters | `400 invalid_request` with `details.field: "text"`, `details.reason: "too_long"`, `details.max_length: 4096` |
 | More than 20 sends in a minute from this token | `429 rate_limited` |
 | Telegram asks the account to slow down (a flood wait) | `429 rate_limited`, with Telegram's wait in `retry_after` |
 | The gateway is not signed in, or the connection to Telegram is down | `503 not_logged_in`, `503 telegram_unavailable` |
 | Telegram refuses the message: the account may not write in the chat, is restricted, the reply target is invalid | `502 send_failed`; `details.reason` is Telegram's text (for example `CHAT_WRITE_FORBIDDEN`) and `details.telegram_code` its number |
-| Telegram does not confirm within `30s` | `504 send_timeout` |
+| Telegram does not confirm within `30s` (longer for a file sent by path) | `504 send_timeout` |
 
 **After a timeout the message may still go out.** The gateway has handed it to Telegram and
 cannot take it back. If it is sent later, it appears in the event stream as `message.new`.
@@ -1048,7 +1049,8 @@ access this way: the chat it finds must already be in its grant, or the answer i
 | Field | Required | Rules |
 |---|---|---|
 | `kind` | yes | `photo`, `video`, `video_note` (a round video note), `document`, `voice` (a voice note), `audio`, `animation` (a GIF or silent video) or `sticker`. |
-| `data_base64` | yes | The file, base64-encoded. At most 20 MiB (20,971,520 bytes) before encoding. |
+| `data_base64` | one of these two | The file, base64-encoded. At most 20 MiB (20,971,520 bytes) before encoding. |
+| `file_path` | one of these two | Instead of `data_base64`: the absolute path of a file the app already put in the gateway's `outbox/` folder, up to 2000 MiB. See [Sending a file by path](#sending-a-file-by-path). |
 | `file_name` | yes | A plain file name, without any directory, for example `report.pdf`. |
 | `mime_type` | yes | The file's type, for example `image/jpeg`. A voice note must be Ogg/Opus: `audio/ogg`, `audio/opus` or `application/ogg`; a video note must be `video/mp4`. Telegram judges the file by its contents; the type does not make it accept a file of another kind. |
 | `caption` | no | Text shown with the file, at most 1024 characters as Telegram counts them. `text` in the request body works as the caption too; give one or the other. Stickers and video notes have no caption. |
@@ -1089,6 +1091,37 @@ user, and gives Telegram its path. The file is deleted as soon as Telegram confi
 refuses the message. After a `504 send_timeout` it stays until Telegram's late answer, since
 the upload may still be under way. If the gateway stops before then, the next start deletes
 upload files older than `24:00:00` (24 hours).
+
+#### Sending a file by path
+
+A file over 20 MiB, such as a two-minute phone video, is too big for base64 in a request.
+An app on the same Mac as the gateway writes the file into `outbox/` inside the gateway's
+data directory (`~/Library/Application Support/TelegramGateway/outbox/`, or `$TGW_HOME/outbox/`;
+create it with mode `0700` if it is missing) and names it in `media.file_path` instead of
+`data_base64`:
+
+```json
+{ "media": { "kind": "video", "file_name": "clip.mov", "mime_type": "video/quicktime", "file_path": "/Users/ada/Library/Application Support/TelegramGateway/outbox/3F2A…/clip.mov" } }
+```
+
+- The path must be absolute and lead, with no symbolic link anywhere on the way, to a
+  regular file inside `outbox/` (in a folder of its own there is fine). Any other path is
+  refused with `400 invalid_request`, field `media.file_path`, and nothing is sent, so an
+  app can only ever send what it put there itself. An empty file is refused the same way.
+- At most 2000 MiB (2,097,152,000 bytes), Telegram's own limit for an account without
+  Premium; over it `413 payload_too_large` with `details.max_bytes`.
+- `data_base64` and `file_path` together are refused (`400`, field `media.file_path`).
+- The gateway moves the file into `uploads/` (a rename: both are in the data directory) and
+  from then on it is the gateway's, deleted as described above. A file the checks refuse
+  stays where it was, for the app to delete; files left in `outbox/` for more than
+  `24:00:00` are deleted when the gateway starts.
+- Telegram confirms a big file only once TDLib has uploaded it, so a send by path waits
+  longer before `504 send_timeout`: `30s` plus one second for every 250 KB of the file, at
+  most `30:00` (a 300 MB video waits `20:30`). Give your HTTP client at least as long.
+
+A gateway built before this refuses `file_path` with `400 invalid_request` (field
+`data_base64`): send a file of up to 20 MiB as base64 there, and tell the person to update
+it for anything bigger.
 
 ---
 

@@ -82,6 +82,8 @@ struct GatewayDaemonCommand: AsyncParsableCommand {
         let rateLimiter = RateLimiter(clock: clock)
         let uploads = paths.home.appending(path: "uploads")
         MessageSender.removeStaleUploads(in: uploads, olderThan: clock.now.addingTimeInterval(-24 * 3600))
+        // Files an app left in outbox/ without sending them (docs/api.md "Sending a file by path").
+        MessageSender.removeStaleUploads(in: paths.outbox, olderThan: clock.now.addingTimeInterval(-24 * 3600))
         let sender = MessageSender(grants: grants, translator: translator, telegram: telegram, rateLimiter: rateLimiter, clock: clock, uploadDirectory: uploads)
         let shutdown = ShutdownSignal()
 

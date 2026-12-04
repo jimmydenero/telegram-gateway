@@ -4,6 +4,9 @@ import TDLibClient
 /// Validates the gateway action vocabulary before constructing TDLib requests.
 public enum ActionInput {
     public static let maxMediaBytes = 20 * 1024 * 1024
+    /// The largest file a send may name by `file_path` instead of carrying it as base64:
+    /// 2000 MiB, Telegram's own limit for an account without Premium.
+    public static let maxFileBytes: Int64 = 2000 * 1024 * 1024
     public static let maxUploadBodyBytes = ((maxMediaBytes + 2) / 3) * 4 + 64 * 1024
 
     static func string(_ body: JSONObjectValue, _ key: String) throws -> String {
@@ -71,6 +74,10 @@ public enum ActionInput {
 struct SendInput {
     var content: JSONObject
     var data: Data?
+    /// `media.file_path`: a file the app already wrote into the gateway's `outbox/`, sent
+    /// from there instead of as base64 (MessageSender checks where it is and its size).
+    var sourcePath: String?
+    var kind = ""
     var fileName = ""
     var fileField = ""
     /// A round video note whose `duration` or `length` the request left out: `MessageSender`
@@ -83,6 +90,7 @@ struct SendInput {
         if let raw = body["media"] {
             guard let media = raw.objectValue else { throw APIError.invalidRequest("media", "must be an object") }
             let kind = try ActionInput.string(media, "kind")
+            self.kind = kind
             let types = ["photo": "Photo", "video": "Video", "document": "Document", "voice": "VoiceNote", "audio": "Audio", "animation": "Animation", "sticker": "Sticker", "video_note": "VideoNote"]
             guard let suffix = types[kind] else { throw APIError.invalidRequest("media.kind", "unsupported kind") }
             fileField = kind == "voice" ? "voice_note" : kind
@@ -92,13 +100,22 @@ struct SendInput {
             let mime = try ActionInput.string(media, "mime_type")
             if kind == "voice", !["audio/ogg", "audio/opus", "application/ogg"].contains(mime) { throw APIError.invalidRequest("mime_type", "voice must be Ogg/Opus") }
             if kind == "video_note", mime != "video/mp4" { throw APIError.invalidRequest("mime_type", "video_note must be MP4 (video/mp4)") }
-            let base64 = try ActionInput.string(media, "data_base64")
-            guard base64.utf8.count <= ((ActionInput.maxMediaBytes + 2) / 3) * 4 else { throw APIError.payloadTooLarge }
-            guard let decoded = Data(base64Encoded: base64), !decoded.isEmpty else { throw APIError.invalidRequest("data_base64", "must be non-empty base64") }
-            guard decoded.count <= ActionInput.maxMediaBytes else { throw APIError.payloadTooLarge }
-            // An MP4 file starts with an `ftyp` box: four bytes of size, then the type.
-            if kind == "video_note", decoded.count < 8 || decoded.subdata(in: 4..<8) != Data("ftyp".utf8) { throw APIError.invalidRequest("media.data_base64", "video_note must be an MP4 file") }
-            data = decoded
+            switch (media["data_base64"], media["file_path"]) {
+            case (.some, .some):
+                throw APIError.invalidRequest("media.file_path", "use either data_base64 or file_path")
+            case (nil, .some):
+                let path = try ActionInput.string(media, "file_path")
+                guard path.hasPrefix("/"), !path.contains("\0") else { throw APIError.invalidRequest("media.file_path", "must be an absolute path") }
+                sourcePath = path
+            default:
+                let base64 = try ActionInput.string(media, "data_base64")
+                guard base64.utf8.count <= ((ActionInput.maxMediaBytes + 2) / 3) * 4 else { throw APIError.payloadTooLarge }
+                guard let decoded = Data(base64Encoded: base64), !decoded.isEmpty else { throw APIError.invalidRequest("data_base64", "must be non-empty base64") }
+                guard decoded.count <= ActionInput.maxMediaBytes else { throw APIError.payloadTooLarge }
+                // An MP4 file starts with an `ftyp` box: four bytes of size, then the type.
+                if kind == "video_note", decoded.count < 8 || decoded.subdata(in: 4..<8) != Data("ftyp".utf8) { throw APIError.invalidRequest("media.data_base64", "video_note must be an MP4 file") }
+                data = decoded
+            }
             if body["text"] != nil && media["caption"] != nil { throw APIError.invalidRequest("text", "use either text or media.caption") }
             let caption = try media["caption"].map { _ in try ActionInput.string(media, "caption") } ?? body["text"].map { _ in try ActionInput.string(body, "text") } ?? ""
             if kind == "sticker", !caption.isEmpty { throw APIError.invalidRequest("caption", "stickers cannot have captions") }

@@ -95,13 +95,26 @@ public actor MessageSender {
         // first, so that a file that is not a readable video costs no rate limit.
         var file: URL?
         var content = input.content
-        if let data = input.data {
+        var wait = timeout
+        // A file named by `file_path` must already be in `outbox/`; it is checked before anything is written.
+        let kind = input.kind
+        var source: (url: URL, bytes: Int64)?
+        if let named = input.sourcePath { source = try outboxFile(named, kind: kind) }
+        if input.data != nil || source != nil {
             guard let uploadDirectory else { throw APIError.internalError("Upload directory is not configured") }
             let directory = uploadDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let path = directory.appendingPathComponent(input.fileName)
-            do { try data.write(to: path); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path) }
-            catch { try? FileManager.default.removeItem(at: directory); throw error }
+            do {
+                if let data = input.data {
+                    try data.write(to: path)
+                } else if let source {
+                    // Moved, not copied: `outbox/` is beside `uploads/` in the data directory, so this is a rename.
+                    try FileManager.default.moveItem(at: source.url, to: path)
+                    wait = MessageSender.fileWait(bytes: source.bytes, base: timeout)
+                }
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+            } catch { try? FileManager.default.removeItem(at: directory); throw error }
             file = directory
             var nested = content[input.fileField] as? JSONObject ?? [:]
             nested[input.fileField] = ["@type": "inputFileLocal", "path": path.path]
@@ -133,10 +146,48 @@ public actor MessageSender {
             if let error = error as? TDLibError { throw MessageSender.apiError(code: error.code, message: error.message) }
             throw error
         }
-        return try await settle(JSONBox(pending), chatId: chatId, upload: file)
+        return try await settle(JSONBox(pending), chatId: chatId, upload: file, wait: wait)
     }
 
-    func settle(_ box: JSONBox, chatId: Int64, upload: URL? = nil) async throws -> Message {
+    /// How long a send of a file of `bytes` named by `file_path` waits for Telegram's verdict:
+    /// TDLib uploads it before Telegram confirms, so the usual wait plus a second for every
+    /// 250 KB, at most 30:00.
+    public static func fileWait(bytes: Int64, base: Duration = defaultTimeout) -> Duration {
+        min(.seconds(30 * 60), base + .seconds(Double(max(0, bytes)) / 250_000))
+    }
+
+    /// The file `path` names, checked: a regular file (not a link) directly or deeper inside the
+    /// gateway's `outbox/`, 1 byte to `ActionInput.maxFileBytes`. Any other path is refused with
+    /// `400 invalid_request` (field `media.file_path`), so an app can send only what it put there.
+    func outboxFile(_ path: String, kind: String) throws -> (url: URL, bytes: Int64) {
+        guard let uploadDirectory else { throw APIError.internalError("Upload directory is not configured") }
+        let outbox = MessageSender.outbox(besides: uploadDirectory).resolvingSymlinksInPath().standardizedFileURL.path
+        let url = URL(filePath: path).standardizedFileURL
+        let resolved = url.resolvingSymlinksInPath().path
+        let manager = FileManager.default
+        // The prefix is checked on the resolved path (a link anywhere on the way out is refused), and the file itself
+        // must be a regular file, not a link (`attributesOfItem` does not follow one).
+        guard resolved.hasPrefix(outbox + "/"),
+              let attributes = try? manager.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.int64Value else {
+            throw APIError.invalidRequest("media.file_path", "must be a file in the gateway's outbox folder")
+        }
+        guard size > 0 else { throw APIError.invalidRequest("media.file_path", "is empty") }
+        guard size <= ActionInput.maxFileBytes else { throw APIError.fileTooLarge(max: ActionInput.maxFileBytes) }
+        if kind == "video_note" {
+            let head = (try? FileHandle(forReadingFrom: url)).flatMap { handle in defer { try? handle.close() }; return try? handle.read(upToCount: 8) } ?? Data()
+            guard head.count == 8, head.subdata(in: 4..<8) == Data("ftyp".utf8) else { throw APIError.invalidRequest("media.file_path", "video_note must be an MP4 file") }
+        }
+        return (url, size)
+    }
+
+    /// `outbox/` beside `uploads/` in the data directory (Paths.outbox).
+    public nonisolated static func outbox(besides uploads: URL) -> URL {
+        uploads.deletingLastPathComponent().appendingPathComponent("outbox", isDirectory: true)
+    }
+
+    func settle(_ box: JSONBox, chatId: Int64, upload: URL? = nil, wait: Duration? = nil) async throws -> Message {
         let pending = box.object
         guard let localId = pending.int64("id") else {
             if let upload { try? FileManager.default.removeItem(at: upload) }
@@ -152,7 +203,7 @@ public actor MessageSender {
             let error = pending.object("sending_state")?.object("error")
             outcome = .failed(code: error?.int("code") ?? 0, message: error?.string("message") ?? "")
         default:
-            outcome = await verdict(for: Key(chatId: pending.int64("chat_id") ?? chatId, localId: localId))
+            outcome = await verdict(for: Key(chatId: pending.int64("chat_id") ?? chatId, localId: localId), wait: wait ?? timeout)
         }
 
         switch outcome {
@@ -163,7 +214,7 @@ public actor MessageSender {
             cleanUpload(key)
             throw MessageSender.apiError(code: code, message: message)
         case .timedOut:
-            throw APIError.sendTimeout(chatId: chatId, after: timeout)
+            throw APIError.sendTimeout(chatId: chatId, after: wait ?? timeout)
         }
     }
 
@@ -217,12 +268,11 @@ public actor MessageSender {
     /// The number of sends waiting for Telegram's verdict (tests).
     public var waitingCount: Int { waiting.count }
 
-    private func verdict(for key: Key) async -> Outcome {
+    private func verdict(for key: Key, wait timeout: Duration) async -> Outcome {
         if let index = early.firstIndex(where: { $0.key == key }) {
             return early.remove(at: index).outcome
         }
         let clock = clock
-        let timeout = timeout
         let timer = Task { [weak self] in
             do { try await clock.sleep(for: timeout) } catch { return }
             await self?.resolve(key, .timedOut, keepIfUnclaimed: false)

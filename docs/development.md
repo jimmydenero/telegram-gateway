@@ -237,6 +237,8 @@ lists the ones that changed under `restart_required`.
                    per-chat cursors, access requests, grants, webhook deliveries, media index
   tdlib/           TDLib's directory: td.binlog, db.sqlite (encrypted), files/ (downloads)
   logs/            daemon.out.log and daemon.err.log when run by `tgw daemon install`
+  uploads/         files being sent, deleted once Telegram answers
+  outbox/          big files an app put here to send by path (docs/api.md "Sending a file by path")
   daemon.lock      held by the process that owns TDLib
 ```
 
