@@ -117,4 +117,23 @@ import Testing
         #expect(await app.tdlib.requests(ofType: "sendMessage").count == 2)
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
+
+    @Test func videoNoteRefusalsHaveTheInvalidRequestShape() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tgw-upload-test-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try await App(uploadDirectory: directory)
+        try await app.monitorDefaults()
+        let mp4 = Data([0, 0, 0, 16]) + Data("ftypisom".utf8) + Data([0, 0, 2, 0])
+        let note: JSONValue = ["kind": "video_note", "file_name": "note.mp4", "mime_type": "video/mp4", "data_base64": .string(mp4.base64EncodedString()), "duration": 3, "length": 240]
+        let path = "/v1/chats/\(Fixtures.channelId)/messages"
+        try await app.application.test(.router) { client in
+            let captioned = try await client.call(.post, path, token: App.adminToken, body: ["text": "hi", "media": note])
+            #expect(captioned.status == 400 && captioned.json["error"]?["code"] == "invalid_request" && captioned.json["error"]?["details"]?["field"] == "caption")
+            var mov = note.objectValue ?? [:]
+            mov["mime_type"] = "video/quicktime"
+            let quicktime = try await client.call(.post, path, token: App.adminToken, body: ["media": .object(mov)])
+            #expect(quicktime.status == 400 && quicktime.json["error"]?["details"]?["field"] == "mime_type")
+        }
+        #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
+    }
 }

@@ -844,7 +844,7 @@ Content-Type: application/json
 | `text` | unless media | Text, sent as written; formatting uses `entities`, not Markdown. Not empty or only whitespace. At most 4096 characters as Telegram counts them, in UTF-16 code units, so an emoji outside the Basic Multilingual Plane counts as two. |
 | `reply_to` | no | The id of a message in the same chat, as a string. The new message is sent as a reply to it. |
 | `entities` | no | Formatting: bold, links, mentions and so on, as an array of [formatting entities](events.md#entities) over `text` (or over the caption when sending media). At most 100. |
-| `media` | no | A file to send: a photo, video, document, voice note, audio file, animation or sticker. See [Sending files](#sending-files). |
+| `media` | no | A file to send: a photo, video, round video note, document, voice note, audio file, animation or sticker. See [Sending files](#sending-files). |
 | `silent` | no | `true` sends the message without a notification sound for the people in the chat. Default `false`. |
 
 The gateway hands the message to Telegram and waits for Telegram to confirm that its servers
@@ -1047,19 +1047,39 @@ access this way: the chat it finds must already be in its grant, or the answer i
 
 | Field | Required | Rules |
 |---|---|---|
-| `kind` | yes | `photo`, `video`, `document`, `voice` (a voice note), `audio`, `animation` (a GIF or silent video) or `sticker`. |
+| `kind` | yes | `photo`, `video`, `video_note` (a round video note), `document`, `voice` (a voice note), `audio`, `animation` (a GIF or silent video) or `sticker`. |
 | `data_base64` | yes | The file, base64-encoded. At most 20 MiB (20,971,520 bytes) before encoding. |
 | `file_name` | yes | A plain file name, without any directory, for example `report.pdf`. |
-| `mime_type` | yes | The file's type, for example `image/jpeg`. A voice note must be Ogg/Opus: `audio/ogg`, `audio/opus` or `application/ogg`. Telegram judges the file by its contents; the type does not make it accept a file of another kind. |
-| `caption` | no | Text shown with the file, at most 1024 characters as Telegram counts them. `text` in the request body works as the caption too; give one or the other. Stickers have no caption. |
-| `duration` | no | Seconds, for `video`, `animation`, `audio` and `voice`. |
+| `mime_type` | yes | The file's type, for example `image/jpeg`. A voice note must be Ogg/Opus: `audio/ogg`, `audio/opus` or `application/ogg`; a video note must be `video/mp4`. Telegram judges the file by its contents; the type does not make it accept a file of another kind. |
+| `caption` | no | Text shown with the file, at most 1024 characters as Telegram counts them. `text` in the request body works as the caption too; give one or the other. Stickers and video notes have no caption. |
+| `duration` | no | Seconds, for `video`, `video_note` (at most 60), `animation`, `audio` and `voice`. |
 | `width`, `height` | no | Pixels, for `photo`, `video`, `animation` and `sticker`. |
+| `length` | no | For `video_note` only: the side of the square video in pixels, 1 to 640. |
 | `waveform` | no | For `voice` only: the waveform drawn in the message, base64 of Telegram's 5-bit samples, at most 1024 bytes. |
 
 Metadata given for a kind that does not have it is refused with `400 invalid_request`. When
 `duration` or `waveform` are left out, Telegram's client library works out what it can from
 the file; how well it does for voice notes has not been verified against a live account, so
 send them if you have them.
+
+A **video note** is Telegram's round video message: a short square video, shown clipped to a
+circle and played in place, without a caption. Send it as `video_note` with an MP4 file
+(H.264, as Telegram's apps record them). TDLib does not measure a video note itself, so when
+`duration` or `length` is left out the gateway reads it from the file with AVFoundation
+(Apple's media framework): the duration rounded to whole seconds, and the shorter side of
+the picture as `length`, at most 640. It refuses with `400 invalid_request`:
+
+| `field` | When |
+|---|---|
+| `caption` | A caption, in `media.caption` or `text`, that is not empty. |
+| `mime_type` | A `mime_type` other than `video/mp4`. |
+| `media.data_base64` | A file that is not MP4 (it does not start with an `ftyp` box), or that has no video track AVFoundation can read. |
+| `media.duration` | A `duration`, given or measured, over 60 seconds. |
+| `media.length` | A `length` outside 1 to 640. |
+| `media.width`, `media.height`, `media.waveform` | Metadata a video note does not have. |
+
+An app that would rather send the file anyway can send it again as a plain `video` after any
+of these. A gateway built before video notes refuses the kind with field `media.kind`.
 
 A request with a file may be up to 28,027,564 bytes: the base64 of 20 MiB plus 64 KiB for
 the rest. Every other request body is limited to 64 KiB.

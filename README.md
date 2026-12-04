@@ -56,7 +56,7 @@ community analytics. The gateway delivers messages; consuming applications perfo
 ## Actions
 
 An app holding `messages:send` can, in the chats granted to it, send formatted text and
-files (photos, videos, documents, voice notes, audio, animations, stickers), forward
+files (photos, videos, round video notes, documents, voice notes, audio, animations, stickers), forward
 messages, edit and delete the account's own messages, react, and vote in polls. One holding
 `chats:manage` can pin, archive and mute those chats, and look up a chat by username or
 phone number. One holding `messages:mark_read` can mark a chat read when its user opens it,

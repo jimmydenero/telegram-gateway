@@ -32,7 +32,7 @@ struct Send: AsyncParsableCommand {
     var yes = false
 
     @Option(help: "Send this file, at most 20 MiB. The text, if given, becomes its caption.") var file: String?
-    @Option(help: "How Telegram shows the file: photo, video, document, voice, audio, animation or sticker.") var kind = "document"
+    @Option(help: "How Telegram shows the file: photo, video, video_note (a round video: MP4, no caption), document, voice, audio, animation or sticker.") var kind = "document"
     @Option(help: "The file's MIME type. Guessed from the file name if left out.") var mimeType: String?
     @Flag(help: "Send without a notification sound.") var silent = false
 
@@ -42,7 +42,8 @@ struct Send: AsyncParsableCommand {
         guard chatAndText.count == 2 || (file != nil && chatAndText.count == 1) else { throw ValidationError("give the chat id and the text, with the text in quotes") }
         guard Int64(chat) != nil else { throw ValidationError("the chat must be a chat id, for example -1001234567890") }
         if let replyTo, (Int64(replyTo) ?? 0) <= 0 { throw ValidationError("--reply-to must be a message id") }
-        guard ["photo", "video", "document", "voice", "audio", "animation", "sticker"].contains(kind) else { throw ValidationError("--kind must be photo, video, document, voice, audio, animation or sticker") }
+        guard ["photo", "video", "video_note", "document", "voice", "audio", "animation", "sticker"].contains(kind) else { throw ValidationError("--kind must be photo, video, video_note, document, voice, audio, animation or sticker") }
+        if kind == "video_note", !text.isEmpty { throw ValidationError("a video note has no caption; leave out the text") }
         do {
             if file == nil { try MessageSender.validate(text: text) }
         } catch let error as APIError {

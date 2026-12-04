@@ -8,8 +8,8 @@ limitations below should inform deployment decisions.
 
 ## What works today
 
-- **Actions**, new: sending formatted text and files (photos, videos, documents, voice
-  notes, audio, animations, stickers), forwarding, editing and deleting the account's own
+- **Actions**, new: sending formatted text and files (photos, videos, round video notes,
+  documents, voice notes, audio, animations, stickers), forwarding, editing and deleting the account's own
   messages, reactions, poll votes, pinning, archiving and muting chats, and starting a chat
   by username or phone number ([api.md](api.md#message-and-chat-actions)). Each works from
   the library, `tgw`, the HTTP API and the link to Volgenic, and all go through
@@ -81,7 +81,7 @@ built from that schema. The following behavior still requires live-account verif
   (in particular that a forwarded message, an edit, a deletion, a reaction, a vote and a
   pin, archive or mute each become exactly one event); which reactions and deletions
   Telegram refuses and with what text; whether TDLib fills in a voice note's duration and
-  waveform when they are not given; whether uploads of 20 MiB finish within `30s`;
+  waveform when they are not given; that Telegram shows a video note sent this way as round; whether uploads of 20 MiB finish within `30s`;
   whether `searchUserByPhoneNumber` finds people who are not contacts; and that reacting
   and voting work on a chat that is not open, without marking it read.
 - **Marking as read**, which is new: that `viewMessages` with `force_read` marks a closed
