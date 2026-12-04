@@ -611,5 +611,6 @@ tgw read <chat> [--up-to <message>] [--mentions]   # senders see read receipts
 ```
 
 `send --file` sends a document unless `--kind` says otherwise, and guesses the MIME type
-from the file name unless `--mime-type` gives it. `--custom` reads the reaction as a custom
+from the file name unless `--mime-type` gives it. `--kind video_note` sends an MP4 as a round video
+note, which takes no caption ([api.md](api.md#sending-files)). `--custom` reads the reaction as a custom
 emoji id. `--for` takes `mm:ss` or `h:mm:ss`.

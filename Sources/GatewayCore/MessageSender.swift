@@ -91,7 +91,8 @@ public actor MessageSender {
         try await checkAccess(.messagesSend, chats: [chatId], as: principal)
         let input = try SendInput(body)
         let replyTo = try ActionInput.optionalId(body, "reply_to", message: true)
-        let tdlib = try await limitAndRequireLive(principal)
+        // A round video note leaving out its duration or length is measured from its file
+        // first, so that a file that is not a readable video costs no rate limit.
         var file: URL?
         var content = input.content
         if let data = input.data {
@@ -104,8 +105,18 @@ public actor MessageSender {
             file = directory
             var nested = content[input.fileField] as? JSONObject ?? [:]
             nested[input.fileField] = ["@type": "inputFileLocal", "path": path.path]
+            if input.measuresVideoNote {
+                do {
+                    let measured = try await VideoNoteMeasure.measure(path)
+                    if nested["duration"] == nil { nested["duration"] = measured.duration }
+                    if nested["length"] == nil { nested["length"] = measured.length }
+                } catch { try? FileManager.default.removeItem(at: directory); throw error }
+            }
             content[input.fileField] = nested
         }
+        let tdlib: any TDLibRequesting
+        do { tdlib = try await limitAndRequireLive(principal) }
+        catch { if let file { try? FileManager.default.removeItem(at: file) }; throw error }
         var fields: JSONObject = [
             "chat_id": chatId, "input_message_content": content,
             "options": ["@type": "messageSendOptions", "disable_notification": input.silent],

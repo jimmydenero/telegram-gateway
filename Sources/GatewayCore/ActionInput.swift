@@ -73,6 +73,9 @@ struct SendInput {
     var data: Data?
     var fileName = ""
     var fileField = ""
+    /// A round video note whose `duration` or `length` the request left out: `MessageSender`
+    /// measures the written file (`VideoNoteMeasure`) before sending.
+    var measuresVideoNote = false
     let silent: Bool
 
     init(_ body: JSONObjectValue) throws {
@@ -80,7 +83,7 @@ struct SendInput {
         if let raw = body["media"] {
             guard let media = raw.objectValue else { throw APIError.invalidRequest("media", "must be an object") }
             let kind = try ActionInput.string(media, "kind")
-            let types = ["photo": "Photo", "video": "Video", "document": "Document", "voice": "VoiceNote", "audio": "Audio", "animation": "Animation", "sticker": "Sticker"]
+            let types = ["photo": "Photo", "video": "Video", "document": "Document", "voice": "VoiceNote", "audio": "Audio", "animation": "Animation", "sticker": "Sticker", "video_note": "VideoNote"]
             guard let suffix = types[kind] else { throw APIError.invalidRequest("media.kind", "unsupported kind") }
             fileField = kind == "voice" ? "voice_note" : kind
             let name = try ActionInput.string(media, "file_name")
@@ -88,20 +91,28 @@ struct SendInput {
             fileName = name
             let mime = try ActionInput.string(media, "mime_type")
             if kind == "voice", !["audio/ogg", "audio/opus", "application/ogg"].contains(mime) { throw APIError.invalidRequest("mime_type", "voice must be Ogg/Opus") }
+            if kind == "video_note", mime != "video/mp4" { throw APIError.invalidRequest("mime_type", "video_note must be MP4 (video/mp4)") }
             let base64 = try ActionInput.string(media, "data_base64")
             guard base64.utf8.count <= ((ActionInput.maxMediaBytes + 2) / 3) * 4 else { throw APIError.payloadTooLarge }
             guard let decoded = Data(base64Encoded: base64), !decoded.isEmpty else { throw APIError.invalidRequest("data_base64", "must be non-empty base64") }
             guard decoded.count <= ActionInput.maxMediaBytes else { throw APIError.payloadTooLarge }
+            // An MP4 file starts with an `ftyp` box: four bytes of size, then the type.
+            if kind == "video_note", decoded.count < 8 || decoded.subdata(in: 4..<8) != Data("ftyp".utf8) { throw APIError.invalidRequest("media.data_base64", "video_note must be an MP4 file") }
             data = decoded
             if body["text"] != nil && media["caption"] != nil { throw APIError.invalidRequest("text", "use either text or media.caption") }
             let caption = try media["caption"].map { _ in try ActionInput.string(media, "caption") } ?? body["text"].map { _ in try ActionInput.string(body, "text") } ?? ""
             if kind == "sticker", !caption.isEmpty { throw APIError.invalidRequest("caption", "stickers cannot have captions") }
+            if kind == "video_note", !caption.isEmpty { throw APIError.invalidRequest("caption", "video notes cannot have captions") }
             var nested: JSONObject = ["@type": "input" + suffix]
             // Only the metadata fields the pinned schema has for this kind.
-            let metadata = ["photo": ["width", "height"], "video": ["duration", "width", "height"], "animation": ["duration", "width", "height"], "audio": ["duration"], "voice": ["duration"], "sticker": ["width", "height"]][kind] ?? []
-            for field in ["duration", "width", "height"] where media[field] != nil {
+            let metadata = ["photo": ["width", "height"], "video": ["duration", "width", "height"], "animation": ["duration", "width", "height"], "audio": ["duration"], "voice": ["duration"], "sticker": ["width", "height"], "video_note": ["duration", "length"]][kind] ?? []
+            for field in ["duration", "width", "height", "length"] where media[field] != nil {
                 guard metadata.contains(field) else { throw APIError.invalidRequest("media.\(field)", "not used for \(kind)") }
                 nested[field] = try ActionInput.integer(media[field], field: field)
+            }
+            if kind == "video_note" {
+                try VideoNoteMeasure.check(duration: nested["duration"] as? Int, length: nested["length"] as? Int)
+                measuresVideoNote = nested["duration"] == nil || nested["length"] == nil
             }
             if let waveform = media["waveform"] {
                 guard kind == "voice" else { throw APIError.invalidRequest("media.waveform", "only for voice") }
@@ -109,7 +120,8 @@ struct SendInput {
                 nested["waveform"] = value
             }
             content = ["@type": "inputMessage" + suffix, fileField: nested]
-            if kind != "sticker" { content["caption"] = try ActionInput.formatted(caption, entities: body["entities"], limit: 1024) }
+            // Neither a sticker nor a round video note has a caption in TDLib's schema.
+            if kind != "sticker", kind != "video_note" { content["caption"] = try ActionInput.formatted(caption, entities: body["entities"], limit: 1024) }
         } else {
             let text = try ActionInput.string(body, "text")
             try MessageSender.validate(text: text)
