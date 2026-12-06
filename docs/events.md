@@ -101,7 +101,7 @@ A text message in a group:
       { "type": "url", "offset": 54, "length": 35 },
       { "type": "hashtag", "offset": 90, "length": 4 }
     ],
-    "reply_to": { "chat_id": "-1001987654321", "message_id": "1519" },
+    "reply_to": { "chat_id": "-1001987654321", "message_id": "1519", "quote": null },
     "forward_from": null,
     "media": [],
     "media_group_id": null,
@@ -190,7 +190,7 @@ The payload is the same as for `message.new`, with `edit_date` set; `occurred_at
       { "type": "url", "offset": 58, "length": 35 },
       { "type": "hashtag", "offset": 94, "length": 4 }
     ],
-    "reply_to": { "chat_id": "-1001987654321", "message_id": "1519" },
+    "reply_to": { "chat_id": "-1001987654321", "message_id": "1519", "quote": null },
     "forward_from": null,
     "media": [],
     "media_group_id": null,
@@ -379,7 +379,7 @@ The same object appears in `message.new`, in `message.edited`, and in the respon
 | `is_outgoing` | boolean | `true` when the user's own account sent it. |
 | `text` | string | The message text, or the caption of a media message; `""` when there is neither. The characters are plain text; formatting is represented by `entities`. Common service messages have a short English description. |
 | `entities` | array | Spans of `text` with a meaning. See [Entities](#entities). Empty when there are none. |
-| `reply_to` | object or null | `{ "chat_id", "message_id" }` of the message this one replies to. It is usually in the same chat, but a reply can point into another chat (a channel's linked discussion group), hence `chat_id`. The replied-to message is not included; fetch it through history if you need it. |
+| `reply_to` | object or null | The message this one replies to, as `{ "chat_id", "message_id", "quote" }`; `null` when the message is not a reply. It is usually in the same chat, but a reply can point into another chat (a channel's linked discussion group), hence `chat_id`. `quote` is the part of the replied-to message that the sender quoted, as plain text, when they picked one (Telegram lets a person reply to a selected passage); otherwise `null`, and `null` on events recorded before the gateway carried quotes. The replied-to message itself is not included; fetch it through history if you need it. A reply to a story, or to a message the account cannot see, has `reply_to: null`. Send a reply with `reply_to_message_id` ([api.md](api.md#sending-messages)). |
 | `forward_from` | object or null | Where a forwarded message came from. See [Forward origin](#forward-origin). |
 | `media` | array | Zero or one [media object](#media-object). Telegram allows one file per message; an album is several messages that share a `media_group_id`. The field is an array so that more can be carried later without a breaking change. |
 | `media_group_id` | string or null | Set when the message is part of an album. All messages of the album share the value and arrive as separate `message.new` events. |

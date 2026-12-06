@@ -26,6 +26,21 @@ public enum ActionInput {
         }
         return id
     }
+    /// The message a send replies to: `reply_to` (an id string) or `reply_to_message_id` (the
+    /// same id as a JSON integer or an id string). Not both.
+    static func replyTarget(_ body: JSONObjectValue) throws -> Int64? {
+        guard let raw = body["reply_to_message_id"] else { return try optionalId(body, "reply_to", message: true) }
+        guard body["reply_to"] == nil else { throw APIError.invalidRequest("reply_to_message_id", "use either reply_to or reply_to_message_id") }
+        if case .number(let n) = raw {
+            // Public message ids are below 2^43, so a JSON number carries them exactly.
+            guard n.isFinite, n.rounded() == n, n > 0, n <= Double(Int64.max >> 20) else {
+                throw APIError.invalidRequest("reply_to_message_id", "must be a message id")
+            }
+            return Int64(n)
+        }
+        guard raw.stringValue != nil else { throw APIError.invalidRequest("reply_to_message_id", "must be a message id") }
+        return try optionalId(body, "reply_to_message_id", message: true)
+    }
     static func id(_ body: JSONObjectValue, _ key: String, message: Bool = false) throws -> Int64 {
         guard let id = try optionalId(body, key, message: message) else { throw APIError.invalidRequest(key, "required") }
         return id

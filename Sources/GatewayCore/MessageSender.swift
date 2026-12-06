@@ -79,7 +79,8 @@ public actor MessageSender {
     /// Checks, in order: the `messages:send` scope (`403 insufficient_scope`), that the grant
     /// is still in force (`401 token_revoked`), that the chat is granted and monitored
     /// (`403 chat_not_granted`; for the admin token, monitored), the text
-    /// (`400 invalid_request`), the rate limit (`429`), and a live Telegram session (`503`).
+    /// (`400 invalid_request`), the rate limit (`429`), a live Telegram session (`503`), and
+    /// for a reply that its target exists (`404 reply_target_not_found`).
     /// Then `502 send_failed` if Telegram refuses, `504 send_timeout` if it does not answer.
     public func send(_ text: String, to chatId: Int64, replyTo: Int64? = nil, as principal: Principal) async throws -> Message {
         var body: JSONObjectValue = ["text": .string(text)]
@@ -90,16 +91,26 @@ public actor MessageSender {
     public func send(_ body: JSONObjectValue, to chatId: Int64, as principal: Principal) async throws -> Message {
         try await checkAccess(.messagesSend, chats: [chatId], as: principal)
         let input = try SendInput(body)
-        let replyTo = try ActionInput.optionalId(body, "reply_to", message: true)
-        // A round video note leaving out its duration or length is measured from its file
-        // first, so that a file that is not a readable video costs no rate limit.
-        var file: URL?
-        var content = input.content
-        var wait = timeout
+        let replyTo = try ActionInput.replyTarget(body)
         // A file named by `file_path` must already be in `outbox/`; it is checked before anything is written.
         let kind = input.kind
         var source: (url: URL, bytes: Int64)?
         if let named = input.sourcePath { source = try outboxFile(named, kind: kind) }
+        // A reply's target is checked before any file is written or moved out of `outbox/`, so a
+        // refused reply leaves the app's file where it was. It counts against the rate limit like
+        // any send that reaches Telegram.
+        var live: (any TDLibRequesting)?
+        if let replyTo {
+            let tdlib = try await limitAndRequireLive(principal)
+            try await MessageSender.requireReplyTarget(replyTo, in: chatId, tdlib: tdlib)
+            live = tdlib
+        }
+        // A round video note leaving out its duration or length is measured from its file
+        // first, so that a file that is not a readable video costs no rate limit (unless the
+        // send is a reply, whose target was checked above).
+        var file: URL?
+        var content = input.content
+        var wait = timeout
         if input.data != nil || source != nil {
             guard let uploadDirectory else { throw APIError.internalError("Upload directory is not configured") }
             let directory = uploadDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -128,8 +139,10 @@ public actor MessageSender {
             content[input.fileField] = nested
         }
         let tdlib: any TDLibRequesting
-        do { tdlib = try await limitAndRequireLive(principal) }
-        catch { if let file { try? FileManager.default.removeItem(at: file) }; throw error }
+        if let live { tdlib = live } else {
+            do { tdlib = try await limitAndRequireLive(principal) }
+            catch { if let file { try? FileManager.default.removeItem(at: file) }; throw error }
+        }
         var fields: JSONObject = [
             "chat_id": chatId, "input_message_content": content,
             "options": ["@type": "messageSendOptions", "disable_notification": input.silent],
@@ -147,6 +160,27 @@ public actor MessageSender {
             throw error
         }
         return try await settle(JSONBox(pending), chatId: chatId, upload: file, wait: wait)
+    }
+
+    /// Checks that the message a send replies to exists in the chat, and throws
+    /// `404 reply_target_not_found` if it does not. TDLib does not refuse a reply to a message
+    /// it cannot find: it sends the message without the reply. `getMessage` asks Telegram's
+    /// servers when the message is not in TDLib's local cache, and leaves it in that cache for
+    /// the `sendMessage` that follows. It neither opens the chat nor marks anything read.
+    static func requireReplyTarget(_ messageId: Int64, in chatId: Int64, tdlib: any TDLibRequesting) async throws {
+        let target: JSONObject
+        do {
+            target = try await tdlib.request("getMessage", ["chat_id": chatId, "message_id": MessageId.toInternal(messageId)]).object
+        } catch let error as TDLibError {
+            if error.code == 404 || ["MESSAGE_ID_INVALID", "Invalid message identifier", "Message not found"].contains(where: { error.message.contains($0) }) {
+                throw APIError.replyTargetNotFound(chatId: chatId, messageId: messageId)
+            }
+            throw MessageSender.apiError(code: error.code, message: error.message)
+        }
+        // A copy still being sent (or that failed to send) has only a local id; TDLib would drop the reply to it too.
+        guard target.int64("id") == MessageId.toInternal(messageId), target.object("sending_state") == nil else {
+            throw APIError.replyTargetNotFound(chatId: chatId, messageId: messageId)
+        }
     }
 
     /// How long a send of a file of `bytes` named by `file_path` waits for Telegram's verdict:

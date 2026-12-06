@@ -313,7 +313,7 @@ public enum Fixtures {
     /// A `message` object. `id` is the public id; the fixture shifts it into TDLib's form.
     public static func message(
         chatId: Int64, id: Int64, sender: JSONObject, date: Int = 1_790_000_000, editDate: Int = 0, isOutgoing: Bool = false,
-        content: JSONObject, replyTo: (chatId: Int64, messageId: Int64)? = nil, forward: JSONObject? = nil, albumId: String = "0",
+        content: JSONObject, replyTo: (chatId: Int64, messageId: Int64)? = nil, replyQuote: String? = nil, forward: JSONObject? = nil, albumId: String = "0",
         sendingState: JSONObject? = nil, interactionInfo: JSONObject? = nil, topic: JSONObject? = nil
     ) -> JSONBox {
         var object: JSONObject = [
@@ -322,7 +322,11 @@ public enum Fixtures {
             "content": content,
         ]
         if let replyTo {
-            object["reply_to"] = ["@type": "messageReplyToMessage", "chat_id": replyTo.chatId, "message_id": MessageId.toInternal(replyTo.messageId)]
+            var reply: JSONObject = ["@type": "messageReplyToMessage", "chat_id": replyTo.chatId, "message_id": MessageId.toInternal(replyTo.messageId)]
+            if let replyQuote {
+                reply["quote"] = ["@type": "textQuote", "text": ["@type": "formattedText", "text": replyQuote, "entities": [JSONObject]()] as JSONObject, "position": 0, "is_manual": true] as JSONObject
+            }
+            object["reply_to"] = reply
         }
         if let forward { object["forward_info"] = forward }
         if let sendingState { object["sending_state"] = sendingState }

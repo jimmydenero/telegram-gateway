@@ -64,6 +64,14 @@ so the senders see read receipts, as in the Telegram app. The owner can do the s
 `--yes`. See [docs/api.md](docs/api.md#message-and-chat-actions). The actions are new and
 have not yet been tried against a live Telegram account.
 
+A send can be a native Telegram reply: `POST /v1/chats/{chat_id}/messages` with
+`"reply_to_message_id": 1522` threads the new text or file under that message, and answers
+`404 reply_target_not_found` (sending nothing) when the message is gone. Every message the
+gateway returns, in history and in the `message.new` and `message.edited` events, says what
+it replies to in `reply_to: { "chat_id", "message_id", "quote" }`, where `quote` is the passage
+the sender quoted, if any; `reply_to` is `null` for a message that is not a reply. See
+[docs/api.md](docs/api.md#sending-messages) and [docs/events.md](docs/events.md#message-object).
+
 ## Status
 
 Pre-release. The gateway, the command-line tool and the menu bar app build and pass their test

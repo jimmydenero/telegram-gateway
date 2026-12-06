@@ -76,6 +76,17 @@ public struct APIError: Error, Sendable, Equatable, CustomStringConvertible {
 
     public static let notFound = APIError(status: 404, code: "not_found", message: "No such route or object.")
 
+    /// A send's `reply_to` / `reply_to_message_id` names a message Telegram does not have in the
+    /// chat (never sent, deleted, or in another chat). Nothing is sent: TDLib would otherwise
+    /// drop the reply and send the message unthreaded.
+    public static func replyTargetNotFound(chatId: Int64, messageId: Int64) -> APIError {
+        APIError(
+            status: 404, code: "reply_target_not_found",
+            message: "Message \(messageId) is not in chat \(chatId) (deleted or never existed); nothing was sent.",
+            details: ["chat_id": .id(chatId), "message_id": .id(messageId)]
+        )
+    }
+
     public static func alreadyResolved(_ status: AccessRequestStatus) -> APIError {
         APIError(status: 409, code: "already_resolved", message: "The access request is \(status.rawValue).", details: ["status": .string(status.rawValue)])
     }
