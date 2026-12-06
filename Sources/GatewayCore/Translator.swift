@@ -411,7 +411,8 @@ public actor Translator {
         var replyTo: ReplyTo?
         if let reply = m.object("reply_to"), reply.type == "messageReplyToMessage",
            let replyChat = reply.int64("chat_id"), let replyMessage = reply.int64("message_id"), replyMessage != 0 {
-            replyTo = ReplyTo(chatId: replyChat, messageId: MessageId.toPublic(replyMessage))
+            let quote = reply.object("quote")?.object("text")?.string("text").flatMap { $0.isEmpty ? nil : $0 }
+            replyTo = ReplyTo(chatId: replyChat, messageId: MessageId.toPublic(replyMessage), quote: quote)
         }
         var forward: ForwardOrigin?
         if let info = m.object("forward_info"), let origin = info.object("origin") {

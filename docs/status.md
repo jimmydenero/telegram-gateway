@@ -15,6 +15,14 @@ limitations below should inform deployment decisions.
   the library, `tgw`, the HTTP API and the link to Volgenic, and all go through
   `MessageSender`'s checks. Tested with the scripted stand-in for TDLib only; see below.
 
+- **Replies**, new: a send takes `reply_to_message_id` and goes out as a native reply, after
+  the gateway has checked with `getMessage` that the message replied to exists
+  (`404 reply_target_not_found` otherwise, because TDLib would send the message unthreaded);
+  messages carry `reply_to.quote`, the passage a reply quotes ([api.md](api.md#sending-messages),
+  [events.md](events.md#message-object)). Fake TDLib fixtures only; unverified against a live
+  account, including the exact error TDLib gives for a deleted message (the gateway treats
+  `404`, `MESSAGE_ID_INVALID` and "Message not found" as a missing target).
+
 - **Mirror fields**, new: read counts and receipts, manual unread markers, main-list pins
   and order, archive/mute state, reactions, formatting, forum topic ids, polls and common
   service-message text. Fake TDLib fixtures cover snapshots, updates, coalescing and API

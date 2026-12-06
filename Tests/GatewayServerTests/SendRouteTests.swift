@@ -23,6 +23,7 @@ import Testing
         let app = try await App()
         try await app.monitorDefaults()
         let (_, token) = try await app.makeGrant(scopes: [.messagesRead, .messagesSend])
+        await app.tdlib.add(message: Fixtures.message(chatId: Fixtures.channelId, id: 1523, sender: Fixtures.chatSender(Fixtures.channelId), content: Fixtures.textContent("v2.4 is out")))
         let update = await succeed(app, send: 1, id: 1530, text: "Thanks, fixed in 2.4.1", replyTo: 1523)
         try await app.application.test(.router) { client in
             let before = try await client.call(.get, "/v1/events?since=0", token: token).json["head_seq"]?.intValue ?? 0
@@ -31,7 +32,7 @@ import Testing
             let message = sent.json["message"]
             #expect(message?["id"] == "1530" && message?["chat_id"] == .id(Fixtures.channelId))
             #expect(message?["is_outgoing"] == true && message?["text"] == "Thanks, fixed in 2.4.1")
-            #expect(message?["reply_to"] == ["chat_id": .id(Fixtures.channelId), "message_id": "1523"])
+            #expect(message?["reply_to"] == ["chat_id": .id(Fixtures.channelId), "message_id": "1523", "quote": nil])
             #expect(message?["link"] == "https://t.me/acmeupdates/1530")
 
             let request = try #require(await app.tdlib.requests(ofType: "sendMessage").first?.object)
@@ -49,6 +50,29 @@ import Testing
             #expect(new.count == 1)
             #expect(new.first?["message"]?["id"] == "1530" && new.first?["message"]?["is_outgoing"] == true)
         }
+    }
+
+    // the shape Motley for Mac sends: reply_to_message_id as a JSON integer; a gone target is a 404 and nothing goes out
+    @Test func replyToMessageIdOverHTTP() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        let (_, token) = try await app.makeGrant(scopes: [.messagesSend])
+        await app.tdlib.add(message: Fixtures.message(chatId: Fixtures.channelId, id: 1523, sender: Fixtures.chatSender(Fixtures.channelId), content: Fixtures.textContent("v2.4 is out")))
+        _ = await succeed(app, send: 1, id: 1530, text: "Thanks", replyTo: 1523)
+        let path = "/v1/chats/\(Fixtures.channelId)/messages"
+        try await app.application.test(.router) { client in
+            let sent = try await client.call(.post, path, token: token, body: ["text": "Thanks", "reply_to_message_id": 1523])
+            #expect(sent.status == 201)
+            #expect(sent.json["message"]?["reply_to"] == ["chat_id": .id(Fixtures.channelId), "message_id": "1523", "quote": nil])
+            #expect(await app.tdlib.requests(ofType: "sendMessage").first?.object.object("reply_to")?.int64("message_id") == MessageId.toInternal(1523))
+
+            let gone = try await client.call(.post, path, token: token, body: ["text": "Thanks", "reply_to_message_id": 1999])
+            #expect(gone.status == 404 && gone.code == "reply_target_not_found")
+            #expect(gone.json["error"]?["details"]?["message_id"] == "1999")
+            let both = try await client.call(.post, path, token: token, body: ["text": "Thanks", "reply_to": "1523", "reply_to_message_id": 1523])
+            #expect(both.status == 400 && both.json["error"]?["details"]?["field"] == "reply_to_message_id")
+        }
+        #expect(await app.tdlib.requests(ofType: "sendMessage").count == 1)
     }
 
     @Test func theAdminTokenSendsToMonitoredChats() async throws {

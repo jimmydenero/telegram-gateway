@@ -174,7 +174,7 @@ All existing endpoints, specified in [api.md](api.md):
 | Chats and the monitored set | `GET /v1/admin/chats` (with `?all=true` the whole chat list), `GET /v1/admin/folders`, `GET` and `PUT /v1/admin/monitored-chats` |
 | History | `GET /v1/chats/{chat_id}/messages?before=…&limit=…` |
 | Media | `GET /v1/media/{media_id}` |
-| Sending | `POST /v1/chats/{chat_id}/messages` with `{"text", "reply_to"}`: the admin token may send to any monitored chat |
+| Sending | `POST /v1/chats/{chat_id}/messages` with `{"text", "reply_to_message_id"}`: the admin token may send to any monitored chat |
 | State | `GET /v1/admin/status` (without its `links` list over a link), `GET /v1/health` |
 
 ### `subscribe` (Volgenic → gateway) and `event`

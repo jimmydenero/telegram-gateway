@@ -281,16 +281,22 @@ public struct Entity: Codable, Sendable, Equatable {
     }
 }
 
+/// docs/events.md "Message object", `reply_to`.
 public struct ReplyTo: Codable, Sendable, Equatable {
     public var chatId: Int64
     public var messageId: Int64
+    /// The part of the replied-to message the sender quoted, as plain text, when the reply
+    /// carries a quote (TDLib's `textQuote`). Nil for a reply without one, and on messages
+    /// recorded before the gateway carried quotes.
+    public var quote: String?
 
-    public init(chatId: Int64, messageId: Int64) {
+    public init(chatId: Int64, messageId: Int64, quote: String? = nil) {
         self.chatId = chatId
         self.messageId = messageId
+        self.quote = quote
     }
 
-    public var json: JSONValue { ["chat_id": .id(chatId), "message_id": .id(messageId)] }
+    public var json: JSONValue { ["chat_id": .id(chatId), "message_id": .id(messageId), "quote": .optional(quote)] }
 }
 
 public struct ForwardOrigin: Codable, Sendable, Equatable {

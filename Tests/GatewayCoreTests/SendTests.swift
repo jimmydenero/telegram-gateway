@@ -42,6 +42,7 @@ import Testing
     @Test func sendReachesTDLibAndReturnsTheFinalMessage() async throws {
         let s = try await Setup()
         let (grant, _) = try await s.core.makeGrant(scopes: [.messagesSend])
+        await s.core.tdlib.add(message: Fixtures.message(chatId: Fixtures.channelId, id: 1523, sender: Fixtures.chatSender(Fixtures.channelId), content: Fixtures.textContent("v2.4 is out")))
         let task = try await s.startSend("Thanks, fixed in 2.4.1", replyTo: 1523, as: .app(grant))
 
         let requests = await s.sendRequests()

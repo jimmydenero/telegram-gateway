@@ -255,6 +255,7 @@ empty, whose keys are listed per code below.
 | 403 | see [Authentication errors](#authentication-errors) | | |
 | 404 | `not_found` | Unknown route or id, or an access request that has been purged. | |
 | 404 | `webhook_not_configured` | `GET /v1/me/webhook` on a grant with no webhook. | |
+| 404 | `reply_target_not_found` | A send's `reply_to_message_id` names a message that is not in the chat (deleted or never existed). Nothing was sent ([Sending messages](#sending-messages)). | `chat_id`, `message_id` |
 | 409 | `webhook_not_configured` | Any other webhook operation on a grant with no webhook. The admin token has no webhook, so `PUT /v1/me/webhook` with it answers this too. | |
 | 409 | `already_resolved` | Approve or deny on a request that is no longer pending. | `status` |
 | 409 | `webhook_not_paused` | Resume on a webhook that is not paused. | `state` |
@@ -836,13 +837,14 @@ POST /v1/chats/-1001987654321/messages
 Authorization: Bearer tgw_…
 Content-Type: application/json
 
-{ "text": "Thanks, this is fixed in 2.4.1.", "reply_to": "1522" }
+{ "text": "Thanks, this is fixed in 2.4.1.", "reply_to_message_id": 1522 }
 ```
 
 | Field | Required | Rules |
 |---|---|---|
 | `text` | unless media | Text, sent as written; formatting uses `entities`, not Markdown. Not empty or only whitespace. At most 4096 characters as Telegram counts them, in UTF-16 code units, so an emoji outside the Basic Multilingual Plane counts as two. |
-| `reply_to` | no | The id of a message in the same chat, as a string. The new message is sent as a reply to it. |
+| `reply_to_message_id` | no | The id of a message in the same chat, as a JSON integer (`1522`) or an id string (`"1522"`). The new message is sent as a native Telegram reply to it, whether it is text or [media](#sending-files). The gateway first checks that the message exists; if it does not (it was deleted, never existed, or is in another chat), nothing is sent and the answer is `404 reply_target_not_found`. A reply is never sent as an ordinary message instead. |
+| `reply_to` | no | The older name of `reply_to_message_id`, which takes only an id string. Send one of the two, not both. |
 | `entities` | no | Formatting: bold, links, mentions and so on, as an array of [formatting entities](events.md#entities) over `text` (or over the caption when sending media). At most 100. |
 | `media` | no | A file to send: a photo, video, round video note, document, voice note, audio file, animation or sticker. See [Sending files](#sending-files). |
 | `silent` | no | `true` sends the message without a notification sound for the people in the chat. Default `false`. |
@@ -862,7 +864,7 @@ its final id, in the [message object](events.md#message-object) format:
     "is_outgoing": true,
     "text": "Thanks, this is fixed in 2.4.1.",
     "entities": [],
-    "reply_to": { "chat_id": "-1001987654321", "message_id": "1522" },
+    "reply_to": { "chat_id": "-1001987654321", "message_id": "1522", "quote": null },
     "forward_from": null,
     "media": [],
     "media_group_id": null,
@@ -881,7 +883,8 @@ phone, including the app that sent it: deduplicate on the message id if that mat
 |---|---|
 | The grant lacks `messages:send` | `403 insufficient_scope` |
 | The chat is outside the grant, not monitored, or does not exist | `403 chat_not_granted` |
-| `text` missing (and no `media`) or not a string; `reply_to` not a message id string; an entity outside the text | `400 invalid_request` with `details.field` |
+| `text` missing (and no `media`) or not a string; `reply_to` not a message id string; `reply_to_message_id` not a positive integer or id string; both `reply_to` and `reply_to_message_id`; an entity outside the text | `400 invalid_request` with `details.field` |
+| The message named by `reply_to_message_id` (or `reply_to`) is not in the chat: deleted, never sent, or in another chat | `404 reply_target_not_found`, with `details.chat_id` and `details.message_id`. Nothing is sent. |
 | `media` invalid: unknown kind, bad base64, a file name with a path in it | `400 invalid_request` with `details.field` |
 | The file is over 20 MiB (2000 MiB by `file_path`), or the request body over its limit | `413 payload_too_large` |
 | `media.file_path` outside `outbox/`, a link, a folder or empty | `400 invalid_request` with `details.field: "media.file_path"` |
@@ -890,7 +893,7 @@ phone, including the app that sent it: deduplicate on the message id if that mat
 | More than 20 sends in a minute from this token | `429 rate_limited` |
 | Telegram asks the account to slow down (a flood wait) | `429 rate_limited`, with Telegram's wait in `retry_after` |
 | The gateway is not signed in, or the connection to Telegram is down | `503 not_logged_in`, `503 telegram_unavailable` |
-| Telegram refuses the message: the account may not write in the chat, is restricted, the reply target is invalid | `502 send_failed`; `details.reason` is Telegram's text (for example `CHAT_WRITE_FORBIDDEN`) and `details.telegram_code` its number |
+| Telegram refuses the message: the account may not write in the chat, is restricted, the message cannot be replied to | `502 send_failed`; `details.reason` is Telegram's text (for example `CHAT_WRITE_FORBIDDEN`) and `details.telegram_code` its number |
 | Telegram does not confirm within `30s` (longer for a file sent by path) | `504 send_timeout` |
 
 **After a timeout the message may still go out.** The gateway has handed it to Telegram and
