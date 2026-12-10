@@ -223,7 +223,7 @@ grant takes effect immediately on HTTP, WebSocket and webhooks.
   calls `openChat` and tells Telegram the account is offline. When nothing asks for a read,
   the user's own Telegram apps behave as if the gateway did not exist.
 - **It does not join or leave chats**, and it never creates an account.
-- **It does no analysis.** No classification, search or statistics: that is what apps are for.
+- **It does no analysis.** No classification or statistics: that is what apps are for (message search is a filtered pass-through to Telegram's own TDLib search).
 - **It serves one Telegram account** per data directory.
 - **It runs on macOS on Apple silicon only.**
 - **It does not accept connections from other machines.** Apps elsewhere use webhooks. A

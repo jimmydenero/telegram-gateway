@@ -194,6 +194,15 @@ struct Query {
         return value
     }
 
+    /// Parses an integer query parameter and clamps it to `range` (throws `400` if non-integer).
+    func clampedInt(_ key: String, default defaultValue: Int, range: ClosedRange<Int>) throws -> Int {
+        guard let raw = string(key) else { return defaultValue }
+        guard let value = Int(raw) else {
+            throw APIError.invalidRequest(key, "must be an integer")
+        }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
     func int64(_ key: String) throws -> Int64? {
         guard let raw = string(key) else { return nil }
         guard let value = Int64(raw), value >= 0 else { throw APIError.invalidRequest(key, "must be a non-negative integer") }

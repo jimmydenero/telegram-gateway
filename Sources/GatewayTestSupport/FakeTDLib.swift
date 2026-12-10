@@ -106,6 +106,10 @@ public actor FakeTDLib: TDLibRequesting {
             return m
         case "getChatHistory":
             return JSONBox(history(r))
+        case "searchMessages":
+            return JSONBox(searchMessages(r))
+        case "searchChatMessages":
+            return JSONBox(searchChatMessages(r))
         case "loadChats":
             throw TDLibError(code: 404, message: "Not Found")
         case "getChats":
@@ -169,5 +173,51 @@ public actor FakeTDLib: TDLibRequesting {
         }
         selected = Array(selected.prefix(limit))
         return ["@type": "messages", "total_count": selected.count, "messages": selected]
+    }
+
+    /// `searchMessages` over all registered messages across every chat (including unmonitored/ungranted),
+    /// ordered by decreasing `(date, chat_id, id)` as TDLib documents.
+    private func searchMessages(_ r: JSONObject) -> JSONObject {
+        let query = (r.string("query") ?? "").lowercased()
+        let offset = Int(r.string("offset") ?? "") ?? 0
+        let limit = max(1, min(r.int("limit") ?? 25, 100))
+        let all = messages.values.map(\.object)
+            .filter { Self.matches($0, query: query) }
+            .sorted { lhs, rhs in
+                let ld = lhs.int("date") ?? 0, rd = rhs.int("date") ?? 0
+                if ld != rd { return ld > rd }
+                let lc = lhs.int64("chat_id") ?? 0, rc = rhs.int64("chat_id") ?? 0
+                if lc != rc { return lc > rc }
+                return (lhs.int64("id") ?? 0) > (rhs.int64("id") ?? 0)
+            }
+        let slice = Array(all.dropFirst(max(0, offset)).prefix(limit))
+        let nextIndex = max(0, offset) + slice.count
+        let nextOffset = nextIndex < all.count ? String(nextIndex) : ""
+        return ["@type": "foundMessages", "total_count": all.count, "messages": slice, "next_offset": nextOffset]
+    }
+
+    /// `searchChatMessages` over one chat's registered messages, newest first, paginating by `from_message_id`.
+    private func searchChatMessages(_ r: JSONObject) -> JSONObject {
+        let chatId = r.int64("chat_id") ?? 0
+        let query = (r.string("query") ?? "").lowercased()
+        let from = r.int64("from_message_id") ?? 0
+        let limit = max(1, min(r.int("limit") ?? 25, 100))
+        let all = messages.values.map(\.object)
+            .filter { $0.int64("chat_id") == chatId && Self.matches($0, query: query) }
+            .sorted { ($0.int64("id") ?? 0) > ($1.int64("id") ?? 0) }
+        let remaining = from == 0 ? all : all.filter { ($0.int64("id") ?? 0) < from }
+        let page = Array(remaining.prefix(limit))
+        let nextFrom: Int64 = remaining.count > page.count ? (page.last?.int64("id") ?? 0) : 0
+        return ["@type": "foundChatMessages", "total_count": all.count, "messages": page, "next_from_message_id": nextFrom]
+    }
+
+    private static func matches(_ message: JSONObject, query: String) -> Bool {
+        guard !query.isEmpty else { return false }
+        let content = message.object("content") ?? [:]
+        let text = content.object("text")?.string("text")
+            ?? content.object("caption")?.string("text")
+            ?? content.object("poll")?.object("question")?.string("text")
+            ?? ""
+        return text.lowercased().contains(query)
     }
 }

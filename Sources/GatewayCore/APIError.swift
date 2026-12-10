@@ -123,6 +123,16 @@ public struct APIError: Error, Sendable, Equatable, CustomStringConvertible {
         )
     }
 
+    /// Maps a TDLib 429 flood wait ("Too Many Requests: retry after N" or "FLOOD_WAIT_N") to
+    /// `429 rate_limited` with `Retry-After`. Returns nil for any non-429 TDLib code.
+    public static func floodWait(code: Int, message: String) -> APIError? {
+        guard code == 429 else { return nil }
+        let seconds = message.split(separator: " ").last.flatMap { Int($0) }
+            ?? message.split(separator: "_").last.flatMap { Int($0) }
+            ?? 60
+        return rateLimited(retryAfter: max(1, seconds))
+    }
+
     public static func internalError(_ message: String) -> APIError {
         APIError(status: 500, code: "internal", message: message)
     }

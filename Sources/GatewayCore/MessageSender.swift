@@ -267,10 +267,7 @@ public actor MessageSender {
     /// Telegram's refusal as the API reports it: a flood wait (TDLib code 429, "Too Many
     /// Requests: retry after N") is `429 rate_limited`, anything else `502 send_failed`.
     static func apiError(code: Int, message: String) -> APIError {
-        if code == 429 {
-            let seconds = message.split(separator: " ").last.flatMap { Int($0) } ?? 60
-            return APIError.rateLimited(retryAfter: max(1, seconds))
-        }
+        if let limited = APIError.floodWait(code: code, message: message) { return limited }
         return APIError.sendFailed(reason: message, telegramCode: code)
     }
 

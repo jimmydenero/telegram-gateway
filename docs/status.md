@@ -8,6 +8,12 @@ limitations below should inform deployment decisions.
 
 ## What works today
 
+- **Search and context**, new: full-text message search across visible/monitored chats or
+  within a single chat (`GET /v1/messages/search`, `tgw search`), plus around-message context
+  loading on `GET /v1/chats/{chat_id}/messages?around=<id>` with `has_older`/`has_newer` and
+  Telegram `429` flood-wait mapping ([api.md](api.md#search), [api.md](api.md#history)).
+  Tested with `FakeTDLib` fixtures only; unverified against a live Telegram account.
+
 - **Actions**, new: sending formatted text and files (photos, videos, round video notes,
   documents, voice notes, audio, animations, stickers), forwarding, editing and deleting the account's own
   messages, reactions, poll votes, pinning, archiving and muting chats, and starting a chat
