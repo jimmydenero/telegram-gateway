@@ -30,6 +30,21 @@ public struct GatewayClient: Sendable {
     public func put(_ path: String, _ body: JSONValue) async throws -> Reply { try await send("PUT", path, body: body) }
     public func delete(_ path: String) async throws -> Reply { try await send("DELETE", path, body: nil) }
 
+    /// Builds the percent-encoded path for `GET /v1/messages/search`.
+    public static func searchPath(query: String, chatId: String? = nil, limit: Int = 25, cursor: String? = nil) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+?#")
+        func enc(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value }
+        var pairs = ["q=\(enc(query))", "limit=\(min(max(limit, 1), 100))"]
+        if let chatId, !chatId.isEmpty { pairs.append("chat_id=\(enc(chatId))") }
+        if let cursor, !cursor.isEmpty { pairs.append("cursor=\(enc(cursor))") }
+        return "/v1/messages/search?" + pairs.joined(separator: "&")
+    }
+
+    public func searchMessages(query: String, chatId: String? = nil, limit: Int = 25, cursor: String? = nil) async throws -> Reply {
+        try await get(Self.searchPath(query: query, chatId: chatId, limit: limit, cursor: cursor))
+    }
+
     public func send(_ method: String, _ path: String, body: JSONValue?) async throws -> Reply {
         guard let url = URL(string: path, relativeTo: baseURL) else { throw GatewayError.invalid("bad path \(path)") }
         var request = URLRequest(url: url)

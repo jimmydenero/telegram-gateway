@@ -3,6 +3,7 @@ import GatewayCore
 import HTTPTypes
 import Hummingbird
 import NIOCore
+import TDLibClient
 
 /// Unauthenticated routes: health and the app side of the access-request flow.
 struct PublicRoutes {
@@ -81,6 +82,7 @@ struct AppRoutes {
         group.get("/chats") { _, context in try await chats(context) }
         group.get("/chats/:chat_id") { _, context in try await chat(context) }
         group.get("/chats/:chat_id/messages") { request, context in try await history(request, context) }
+        group.get("/messages/search") { request, context in try await searchMessages(request, context) }
         group.post("/chats/:chat_id/messages") { request, context in try await sendMessage(request, context) }
         group.post("/chats") { request, context in try await startChat(request, context) }
         group.patch("/chats/:chat_id") { request, context in try await settings(request, context) }
@@ -173,20 +175,61 @@ struct AppRoutes {
         return json(["chat": await deps.live(chat).json(isMonitored: monitored)])
     }
 
-    // MARK: History
+    // MARK: History & Search
+
+    static let searchPerMinute = 30
 
     func history(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
         let principal = try context.requirePrincipal()
         try await deps.grants.require(.historyRead, principal)
         let chatId = try parseChatId(try context.parameters.require("chat_id"), field: "chat_id")
         try await deps.grants.requireChat(chatId, principal)
-        let decision = await deps.rateLimiter.hit("history:\(principal.rateLimitKey)", limit: 60)
-        guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
         let query = Query(request)
+        let rawBefore = query.string("before")
+        let rawAround = query.string("around")
+        if rawBefore != nil && rawAround != nil {
+            throw APIError.invalidRequest("around", "cannot be combined with before")
+        }
+
+        if let rawAround {
+            guard let around = Int64(rawAround), around > 0, around <= (Int64.max >> 20) else {
+                throw APIError.invalidRequest("around", "must be a positive message id")
+            }
+            let limit = try query.clampedInt("limit", default: 50, range: 1...100)
+            let decision = await deps.rateLimiter.hit("history:\(principal.rateLimitKey)", limit: 60)
+            guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
+            _ = try await deps.telegram.requireLive()
+            let page: HistoryAroundPage
+            do {
+                page = try await deps.translator.historyAround(chatId: chatId, aroundPublicId: around, limit: limit)
+            } catch let error as TDLibError {
+                if let limited = APIError.floodWait(code: error.code, message: error.message) { throw limited }
+                throw error
+            }
+            for tm in page.messages {
+                for record in tm.media { try await deps.store.recordMedia(record, chatId: chatId) }
+            }
+            return json([
+                "messages": .array(page.messages.map { $0.message.json }),
+                "has_more": .bool(page.hasOlder),
+                "next_before": .id(page.messages.last?.message.id ?? around),
+                "has_older": .bool(page.hasOlder),
+                "has_newer": .bool(page.hasNewer),
+            ])
+        }
+
         let limit = try query.int("limit", default: 50, range: 1...100)
         let before = try query.int64("before") ?? 0
+        let decision = await deps.rateLimiter.hit("history:\(principal.rateLimitKey)", limit: 60)
+        guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
         _ = try await deps.telegram.requireLive()
-        let page = try await deps.translator.history(chatId: chatId, fromInternalId: MessageId.toInternal(before), offset: 0, limit: limit)
+        let page: [TranslatedMessage]
+        do {
+            page = try await deps.translator.history(chatId: chatId, fromInternalId: MessageId.toInternal(before), offset: 0, limit: limit)
+        } catch let error as TDLibError {
+            if let limited = APIError.floodWait(code: error.code, message: error.message) { throw limited }
+            throw error
+        }
         for tm in page {
             for record in tm.media { try await deps.store.recordMedia(record, chatId: chatId) }
         }
@@ -194,6 +237,77 @@ struct AppRoutes {
             "messages": .array(page.map { $0.message.json }),
             "has_more": .bool(page.count >= limit),
             "next_before": .id(page.last?.message.id ?? before),
+        ])
+    }
+
+    func searchMessages(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let principal = try context.requirePrincipal()
+        try await deps.grants.require(.historyRead, principal)
+        let query = Query(request)
+        let q = (query.string("q") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { throw APIError.invalidRequest("q", "must be a non-empty search query") }
+        let chatId: Int64?
+        if let rawChatId = query.string("chat_id") {
+            let parsed = try parseChatId(rawChatId, field: "chat_id")
+            try await deps.grants.requireChat(parsed, principal)
+            chatId = parsed
+        } else {
+            chatId = nil
+        }
+        let limit = try query.clampedInt("limit", default: 25, range: 1...100)
+        let cursor = query.string("cursor").flatMap { $0.isEmpty ? nil : $0 }
+        let fromInternalId: Int64
+        if chatId != nil, let cursor {
+            guard let decoded = Translator.decodeSearchCursor(cursor) else {
+                throw APIError.invalidRequest("cursor", "invalid search cursor")
+            }
+            fromInternalId = decoded
+        } else {
+            fromInternalId = 0
+        }
+        let decision = await deps.rateLimiter.hit("search:\(principal.rateLimitKey)", limit: Self.searchPerMinute)
+        guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
+        _ = try await deps.telegram.requireLive()
+
+        let page: SearchPage
+        do {
+            if let chatId {
+                page = try await deps.translator.searchChatMessages(chatId: chatId, query: q, fromInternalId: fromInternalId, limit: limit)
+            } else {
+                let allowedChats: Set<Int64>
+                if let visible = try await deps.grants.visibleChatIds(principal) {
+                    allowedChats = visible
+                } else {
+                    allowedChats = try await deps.store.effectiveMonitoredChatIds()
+                }
+                page = try await deps.translator.searchMessages(query: q, offset: cursor ?? "", limit: limit, allowedChatIds: allowedChats)
+            }
+        } catch let error as TDLibError {
+            if let limited = APIError.floodWait(code: error.code, message: error.message) { throw limited }
+            throw error
+        }
+
+        var items: [JSONValue] = []
+        items.reserveCapacity(page.messages.count)
+        for tm in page.messages {
+            for record in tm.media { try await deps.store.recordMedia(record, chatId: tm.message.chatId) }
+            var object = tm.message.json.objectValue ?? [:]
+            let title: String?
+            if !tm.chat.title.isEmpty {
+                title = tm.chat.title
+            } else if let cached = try await deps.store.chat(tm.message.chatId)?.title, !cached.isEmpty {
+                title = cached
+            } else {
+                title = nil
+            }
+            object["chat_title"] = .optional(title)
+            items.append(.object(object))
+        }
+        return json([
+            "messages": .array(items),
+            "total_count": .optional(page.totalCount),
+            "next_cursor": .optional(page.nextCursor),
+            "has_more": .bool(page.hasMore),
         ])
     }
 

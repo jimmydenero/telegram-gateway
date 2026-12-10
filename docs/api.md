@@ -30,6 +30,7 @@ in seconds, for example `10s`.
 - [Chats](#chats): chats, folders, the monitored set
 - [Events](#events): paged backlog and WebSocket stream
 - [History](#history)
+- [Search](#search): full-text message search across chats or within one chat
 - [Sending messages](#sending-messages)
 - [Message and chat actions](#message-and-chat-actions): forward, edit, delete, react, vote, chat settings, new chats
 - [Marking as read](#marking-as-read): when a person read a chat
@@ -801,10 +802,11 @@ GET /v1/chats/-1001234567890/messages?before=1523&limit=50
 
 | Query | Default | Rules |
 |---|---|---|
-| `before` | newest | Exclusive: return messages with an id lower than this. Omit it for the newest messages. |
-| `limit` | `50` | 1–100. |
+| `before` | newest | Exclusive: return messages with an id lower than this. Omit it for the newest messages. Cannot be combined with `around`. |
+| `around` | none | A positive message id in the chat: return a window centered around this message (newer messages, the target message, and older messages). Cannot be combined with `before` (`400 invalid_request`). |
+| `limit` | `50` | 1–100 (`before` rejects out-of-range values with `400`; `around` clamps to `1–100`). |
 
-Response `200`, **newest first**:
+Response `200`, **newest first** (same chronological convention for both `before` and `around`):
 
 ```json
 {
@@ -821,7 +823,91 @@ is the id of the oldest message returned; pass it as `before` to continue backwa
 `has_more` is `true` whenever a full page came back. The last full page before the beginning
 of the chat is therefore followed by one empty page with `has_more: false`.
 
-`503 telegram_unavailable` when the connection to Telegram is down.
+When `around` is supplied, the gateway asks Telegram for a window around that message (up to
+`limit / 2` newer messages, the target message, and the remainder older, performing at most
+one bounded follow-up read if TDLib returns a short page at a cache boundary). The response
+stays **newest first** and adds `has_older` and `has_newer` booleans alongside `has_more` and
+`next_before`:
+
+```json
+{
+  "messages": [ { "id": "1525", … }, { "id": "1523", … }, { "id": "1521", … } ],
+  "has_more": true,
+  "next_before": "1521",
+  "has_older": true,
+  "has_newer": true
+}
+```
+
+Any media or sender profile photos on returned messages are indexed so they can be fetched
+through `GET /v1/media/{media_id}`.
+
+`429 rate_limited` (with `Retry-After`) when the per-token budget is exceeded or Telegram
+returns a flood wait. `503 telegram_unavailable` when the connection to Telegram is down.
+
+---
+
+## Search
+
+`GET /v1/messages/search` searches messages **through Telegram** (TDLib's local message
+database merged with server search) across visible chats or within a single chat. It requires
+`history:read` (app or admin token), never opens chats or marks messages read, and keeps the
+account offline.
+
+```
+GET /v1/messages/search?q=invoice&limit=25
+GET /v1/messages/search?q=invoice&chat_id=-1001234567890&limit=25&cursor=…
+```
+
+| Query | Default | Rules |
+|---|---|---|
+| `q` | required | Non-empty search query after trimming whitespace (`400 invalid_request` if blank). |
+| `chat_id` | omitted | Optional chat id. When provided, the chat must be visible to the caller (in `effective_chat_ids` for an app token, or monitored for the admin token; otherwise `403 chat_not_granted`), and the gateway runs a per-chat search (`searchChatMessages`). When omitted, the gateway runs a global search (`searchMessages`) strictly filtered to visible chats. |
+| `limit` | `25` | Integer, clamped to `1–100` (`400 invalid_request` if not an integer). |
+| `cursor` | omitted | Opaque cursor from a previous `next_cursor`. Global search passes TDLib's `next_offset`; per-chat search encodes TDLib's `next_from_message_id` (`400 invalid_request` if malformed). |
+
+**Visibility boundary on global search.** TDLib's account-wide `searchMessages` can return
+matches from unmonitored or ungranted chats. The gateway discards every hit outside the
+caller's visible chat set (`effective_chat_ids` for app tokens, monitored chats for the admin
+token) **before** translating chat metadata or indexing media. If filtering leaves fewer than
+`limit` hits while TDLib reports more results, the gateway fetches up to 5 bounded TDLib
+pages and returns the latest cursor as `next_cursor`.
+
+Response `200`, newest first:
+
+```json
+{
+  "messages": [
+    {
+      "id": "1522",
+      "chat_id": "-1001234567890",
+      "chat_title": "Acme Product Updates",
+      "sender": { "type": "chat", "id": "-1001234567890", "display_name": "Acme Product Updates", "username": "acmeupdates" },
+      "date": "2026-09-29T14:03:07Z",
+      "text": "Invoice #42 attached",
+      "media": [ … ]
+    }
+  ],
+  "total_count": 12,
+  "next_cursor": "…",
+  "has_more": true
+}
+```
+
+- Each item in `messages` is a [message object](events.md#message-object) with an additional
+  `chat_title` field (`string` or `null`) populated from chat metadata so callers can render
+  chat names immediately.
+- Media attachments and sender profile photos on returned hits are recorded in the media
+  index so they resolve through `GET /v1/media/{media_id}`.
+- `total_count` is an integer approximate total, or `null` when Telegram reports `-1`
+  (unknown) or when global filtering withholds an account-wide count.
+- `next_cursor` is an opaque string when `has_more` is `true`, and `null` when there are no
+  more results.
+- `429 rate_limited` (with `Retry-After`) when the per-token search limit (`30` per minute)
+  is exceeded or Telegram returns a flood wait. `503 telegram_unavailable` when the
+  connection to Telegram is down.
+
+The CLI equivalent is `tgw search <query> [--chat <chat_id>] [--limit <n>] [--cursor <cursor>] [--json]`.
 
 ---
 
@@ -1565,6 +1651,7 @@ Telegram) and the gateway's database.
 |---|---|
 | All requests, per token | 600 per minute |
 | `GET /v1/chats/{chat_id}/messages` | 60 per minute |
+| `GET /v1/messages/search` | 30 per minute |
 | `POST /v1/chats/{chat_id}/messages` and every [action](#message-and-chat-actions), together | 20 per minute |
 | `POST /v1/chats/{chat_id}/read` | 60 per minute |
 | `GET /v1/media/{media_id}`, uncached | 4 concurrent downloads per token |
@@ -1613,7 +1700,8 @@ per-token budget and carry neither header.
 | app | GET | `/v1/chats/{chat_id}` | `chats:read` | One chat |
 | app | GET | `/v1/events` | `messages:read` or `chats:read` | Paged backlog |
 | app | GET | `/v1/events/stream` | `messages:read` or `chats:read` | WebSocket stream |
-| app | GET | `/v1/chats/{chat_id}/messages` | `history:read` | History from Telegram |
+| app | GET | `/v1/chats/{chat_id}/messages` | `history:read` | History from Telegram (backward paging or `around` context) |
+| app | GET | `/v1/messages/search` | `history:read` | Full-text message search (global across visible chats or per chat) |
 | app | POST | `/v1/chats/{chat_id}/messages` | `messages:send` | Send text or a file as the user |
 | app | POST | `/v1/chats/{chat_id}/forward` | `messages:send` | Forward messages |
 | app | PATCH | `/v1/chats/{chat_id}/messages/{message_id}` | `messages:send` | Edit the account's own message |

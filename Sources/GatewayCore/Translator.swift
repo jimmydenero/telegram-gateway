@@ -14,6 +14,36 @@ public struct TranslatedMessage: Sendable, Equatable {
     }
 }
 
+/// One page of message search hits (`searchMessages` or `searchChatMessages`).
+public struct SearchPage: Sendable, Equatable {
+    public var messages: [TranslatedMessage]
+    /// Approximate total reported by TDLib, or nil when unknown (`-1`) or withheld after filtering.
+    public var totalCount: Int?
+    /// Opaque cursor for the next page, or nil when there are no more results.
+    public var nextCursor: String?
+    public var hasMore: Bool
+
+    public init(messages: [TranslatedMessage], totalCount: Int?, nextCursor: String?, hasMore: Bool) {
+        self.messages = messages
+        self.totalCount = totalCount
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+/// History context around a target message (`GET /v1/chats/:chat_id/messages?around=`).
+public struct HistoryAroundPage: Sendable, Equatable {
+    public var messages: [TranslatedMessage]
+    public var hasOlder: Bool
+    public var hasNewer: Bool
+
+    public init(messages: [TranslatedMessage], hasOlder: Bool, hasNewer: Bool) {
+        self.messages = messages
+        self.hasOlder = hasOlder
+        self.hasNewer = hasNewer
+    }
+}
+
 /// What one TDLib update means to the gateway. The monitor turns these into log entries.
 public enum Translated: Sendable, Equatable {
     /// A message arrived (or finished sending, for the user's own).
@@ -871,6 +901,195 @@ public actor Translator {
             result.append(try await translateMessage(m))
         }
         return result
+    }
+
+    /// Loads context around `aroundPublicId`, returning messages newest first (the same order
+    /// as `history`). Performs at most one bounded follow-up call when TDLib returns a short
+    /// page or omits the older/newer side at a cache boundary.
+    public func historyAround(chatId: Int64, aroundPublicId: Int64, limit: Int = 50) async throws -> HistoryAroundPage {
+        let targetLimit = min(max(limit, 1), 100)
+        let targetInternal = MessageId.toInternal(aroundPublicId)
+        let newerWanted = targetLimit / 2
+        let olderWanted = max(0, targetLimit - newerWanted - 1)
+        let initialOffset = -max(1, min(99, newerWanted))
+        let initialLimit = targetLimit == 1 ? 3 : targetLimit
+
+        let firstPage = try await history(chatId: chatId, fromInternalId: targetInternal, offset: initialOffset, limit: initialLimit)
+        let firstNewerCount = firstPage.filter { $0.message.id > aroundPublicId }.count
+        let firstOlderCount = firstPage.filter { $0.message.id < aroundPublicId }.count
+        let missingNewer = max(0, newerWanted - firstNewerCount)
+        let missingOlder = max(0, olderWanted - firstOlderCount)
+
+        var followUp: [TranslatedMessage] = []
+        let needsFollowUp = firstPage.count < targetLimit
+            || (newerWanted > 0 && firstNewerCount == 0)
+            || (olderWanted > 0 && firstOlderCount == 0)
+        if needsFollowUp {
+            if firstPage.isEmpty || (missingNewer > 0 && missingOlder > 0) {
+                followUp = try await history(chatId: chatId, fromInternalId: targetInternal, offset: initialOffset, limit: initialLimit)
+            } else if missingOlder > 0, let oldest = firstPage.min(by: { $0.message.id < $1.message.id }) {
+                let olderLimit = min(100, max(missingOlder, targetLimit - firstPage.count))
+                followUp = try await history(chatId: chatId, fromInternalId: MessageId.toInternal(oldest.message.id), offset: 0, limit: olderLimit)
+            } else if missingNewer > 0, let newest = firstPage.max(by: { $0.message.id < $1.message.id }) {
+                let fetchNewer = min(99, missingNewer)
+                followUp = try await history(chatId: chatId, fromInternalId: MessageId.toInternal(newest.message.id), offset: -fetchNewer, limit: min(100, fetchNewer + 1))
+            }
+        }
+
+        // Deduplicate by public message id and keep newest-first order.
+        var byId: [Int64: TranslatedMessage] = [:]
+        for tm in firstPage { byId[tm.message.id] = tm }
+        for tm in followUp where byId[tm.message.id] == nil { byId[tm.message.id] = tm }
+        let merged = byId.values.sorted { $0.message.id > $1.message.id }
+
+        let newer = merged.filter { $0.message.id > aroundPublicId }
+        let target = merged.filter { $0.message.id == aroundPublicId }
+        let older = merged.filter { $0.message.id < aroundPublicId }
+
+        var chosenNewer = Array(newer.suffix(newerWanted))
+        var chosenOlder = Array(older.prefix(olderWanted))
+        let chosenTarget = target
+
+        // If one side was near a chat boundary, fill remaining capacity from the other side.
+        var remaining = targetLimit - (chosenNewer.count + chosenTarget.count + chosenOlder.count)
+        if remaining > 0, chosenOlder.count < older.count {
+            let extra = min(remaining, older.count - chosenOlder.count)
+            chosenOlder = Array(older.prefix(chosenOlder.count + extra))
+            remaining -= extra
+        }
+        if remaining > 0, chosenNewer.count < newer.count {
+            let extra = min(remaining, newer.count - chosenNewer.count)
+            chosenNewer = Array(newer.suffix(chosenNewer.count + extra))
+        }
+
+        let selected = (chosenNewer + chosenTarget + chosenOlder).sorted { $0.message.id > $1.message.id }
+        let truncatedNewer = chosenNewer.count < newer.count
+        let truncatedOlder = chosenOlder.count < older.count
+        let hasNewer = truncatedNewer || (newerWanted > 0 && chosenNewer.count >= newerWanted)
+        let hasOlder = truncatedOlder || (olderWanted > 0 && chosenOlder.count >= olderWanted)
+        return HistoryAroundPage(messages: selected, hasOlder: hasOlder, hasNewer: hasNewer)
+    }
+
+    // MARK: Search
+
+    /// Encodes a per-chat TDLib `next_from_message_id` into an opaque cursor string so internal
+    /// message ids never cross the API boundary.
+    public static func encodeSearchCursor(_ internalMessageId: Int64) -> String {
+        "c_" + Identifiers.base64url(Data(String(internalMessageId).utf8))
+    }
+
+    /// Decodes a per-chat search cursor produced by `encodeSearchCursor`.
+    public static func decodeSearchCursor(_ cursor: String) -> Int64? {
+        guard cursor.hasPrefix("c_") else { return nil }
+        var base64 = String(cursor.dropFirst(2)).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        guard let data = Data(base64Encoded: base64),
+              let text = String(data: data, encoding: .utf8),
+              let id = Int64(text), id > 0 else { return nil }
+        return id
+    }
+
+    /// Global search across `allowedChatIds` using TDLib `searchMessages`.
+    /// Hits outside `allowedChatIds` are dropped BEFORE translating chat/sender metadata.
+    /// Loops up to `maxPages` bounded TDLib pages until `limit` allowed hits are collected or
+    /// TDLib's `next_offset` is empty.
+    public func searchMessages(
+        query: String, offset: String = "", limit: Int = 25, allowedChatIds: Set<Int64>, maxPages: Int = 5
+    ) async throws -> SearchPage {
+        let targetLimit = min(max(limit, 1), 100)
+        let pageCap = min(max(maxPages, 1), 10)
+        guard !allowedChatIds.isEmpty else {
+            return SearchPage(messages: [], totalCount: 0, nextCursor: nil, hasMore: false)
+        }
+
+        var collected: [TranslatedMessage] = []
+        var currentOffset = offset
+        var latestNextOffset = ""
+        var rawTotal: Int?
+        var droppedAny = false
+
+        for _ in 0..<pageCap {
+            let remaining = targetLimit - collected.count
+            guard remaining > 0 else { break }
+            let response = try await tdlib.request("searchMessages", [
+                "query": query,
+                "offset": currentOffset,
+                "limit": remaining,
+                "min_date": 0,
+                "max_date": 0,
+            ]).object
+            if rawTotal == nil { rawTotal = response.int("total_count") }
+            let nextOffset = response.string("next_offset") ?? ""
+            for any in response.array("messages") ?? [] {
+                guard let m = any as? JSONObject, let chatId = m.int64("chat_id") else { continue }
+                guard allowedChatIds.contains(chatId) else {
+                    droppedAny = true
+                    continue
+                }
+                collected.append(try await translateMessage(m))
+            }
+            if nextOffset.isEmpty || nextOffset == currentOffset {
+                latestNextOffset = ""
+                break
+            }
+            latestNextOffset = nextOffset
+            currentOffset = nextOffset
+        }
+
+        let hasMore = !latestNextOffset.isEmpty
+        let nextCursor = hasMore ? latestNextOffset : nil
+        let totalCount: Int?
+        if let rawTotal, rawTotal >= 0 {
+            if droppedAny {
+                totalCount = (offset.isEmpty && !hasMore) ? collected.count : nil
+            } else {
+                totalCount = rawTotal
+            }
+        } else {
+            totalCount = nil
+        }
+        return SearchPage(messages: collected, totalCount: totalCount, nextCursor: nextCursor, hasMore: hasMore)
+    }
+
+    /// Per-chat search using TDLib `searchChatMessages`. Caller must verify chat visibility first.
+    public func searchChatMessages(
+        chatId: Int64, query: String, fromInternalId: Int64 = 0, limit: Int = 25, maxPages: Int = 5
+    ) async throws -> SearchPage {
+        let targetLimit = min(max(limit, 1), 100)
+        let pageCap = min(max(maxPages, 1), 10)
+
+        var collected: [TranslatedMessage] = []
+        var currentFrom = fromInternalId
+        var latestNextFrom: Int64 = 0
+        var rawTotal: Int?
+
+        for _ in 0..<pageCap {
+            let response = try await tdlib.request("searchChatMessages", [
+                "chat_id": chatId,
+                "query": query,
+                "from_message_id": currentFrom,
+                "offset": 0,
+                "limit": targetLimit,
+            ]).object
+            if rawTotal == nil { rawTotal = response.int("total_count") }
+            let nextFrom = response.int64("next_from_message_id") ?? 0
+            for any in response.array("messages") ?? [] {
+                guard let m = any as? JSONObject else { continue }
+                collected.append(try await translateMessage(m))
+            }
+            if nextFrom == 0 || nextFrom == currentFrom {
+                latestNextFrom = 0
+                break
+            }
+            latestNextFrom = nextFrom
+            if !collected.isEmpty { break }
+            currentFrom = nextFrom
+        }
+
+        let hasMore = latestNextFrom != 0
+        let nextCursor = hasMore ? Translator.encodeSearchCursor(latestNextFrom) : nil
+        let totalCount = rawTotal.flatMap { $0 >= 0 ? $0 : nil }
+        return SearchPage(messages: collected, totalCount: totalCount, nextCursor: nextCursor, hasMore: hasMore)
     }
 
     /// Forgets memoised chats and users (after reconnecting, so stale titles are not served).
