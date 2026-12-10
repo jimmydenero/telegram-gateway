@@ -34,16 +34,16 @@ import Testing
         await app.tdlib.add(message: groupMsg)
         await app.tdlib.add(message: unmonitoredMsg)
 
-        // App token granted ONLY channelId with chats:read
-        let (_, channelOnlyToken) = try await app.makeGrant(scopes: [.chatsRead], chats: .list([Fixtures.channelId]))
-        // App token lacking chats:read
-        let (_, noChatsScope) = try await app.makeGrant(scopes: [.messagesRead], chats: .list([Fixtures.channelId]))
+        // App token granted ONLY channelId with history:read
+        let (_, channelOnlyToken) = try await app.makeGrant(scopes: [.historyRead], chats: .list([Fixtures.channelId]))
+        // App token with chats:read (and messages:read) but lacking history:read must be refused
+        let (_, chatsReadOnlyToken) = try await app.makeGrant(scopes: [.chatsRead, .messagesRead], chats: .list([Fixtures.channelId]))
 
         try await app.application.test(.router) { client in
             // Scope and validation checks
             #expect(try await client.call(.get, "/v1/messages/search?q=invoice").status == 401)
-            let forbidden = try await client.call(.get, "/v1/messages/search?q=invoice", token: noChatsScope)
-            #expect(forbidden.status == 403 && forbidden.code == "insufficient_scope" && forbidden.json["error"]?["details"]?["required"] == "chats:read")
+            let forbidden = try await client.call(.get, "/v1/messages/search?q=invoice", token: chatsReadOnlyToken)
+            #expect(forbidden.status == 403 && forbidden.code == "insufficient_scope" && forbidden.json["error"]?["details"]?["required"] == "history:read")
             let blankQ = try await client.call(.get, "/v1/messages/search?q=%20%20", token: App.adminToken)
             #expect(blankQ.status == 400 && blankQ.json["error"]?["details"]?["field"] == "q")
             let missingQ = try await client.call(.get, "/v1/messages/search", token: App.adminToken)
@@ -92,7 +92,7 @@ import Testing
                 date: 1_790_000_000 + Int(id), content: Fixtures.textContent("deploy v\(id)")
             ))
         }
-        let (_, channelOnly) = try await app.makeGrant(scopes: [.chatsRead], chats: .list([Fixtures.channelId]))
+        let (_, channelOnly) = try await app.makeGrant(scopes: [.historyRead], chats: .list([Fixtures.channelId]))
 
         try await app.application.test(.router) { client in
             // Ungranted chat returns 403 chat_not_granted
@@ -123,7 +123,7 @@ import Testing
     @Test func searchRateLimitAndFloodWaitMapping() async throws {
         let app = try await App()
         try await app.monitorDefaults()
-        let (_, token) = try await app.makeGrant(scopes: [.chatsRead], chats: .list([Fixtures.channelId]))
+        let (_, token) = try await app.makeGrant(scopes: [.historyRead], chats: .list([Fixtures.channelId]))
 
         try await app.application.test(.router) { client in
             // Dedicated search rate-limit bucket (30/min)

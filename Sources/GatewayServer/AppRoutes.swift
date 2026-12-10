@@ -242,7 +242,7 @@ struct AppRoutes {
 
     func searchMessages(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.chatsRead, principal)
+        try await deps.grants.require(.historyRead, principal)
         let query = Query(request)
         let q = (query.string("q") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { throw APIError.invalidRequest("q", "must be a non-empty search query") }

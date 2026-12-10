@@ -61,7 +61,7 @@ event log or delivered.](images/grants.png)
 |---|---|
 | Read messages in chats that are both granted to it and monitored, if it holds `messages:read`. This includes messages the user sends in those chats. | Read any other chat: private conversations, unmonitored groups and channels, or chats granted to a different app. |
 | See who sent each message: display name, username and numeric id, plus read counts, receipts and mute state in its chat summary. | See the user's phone number or contacts. |
-| Read the earlier timeline of a granted chat, back before the gateway monitored it, if it holds `history:read`. | Read the history of any chat outside its grant. |
+| Read and search the earlier timeline of a granted chat, back before the gateway monitored it, if it holds `history:read`. | Read or search the history of any chat outside its grant. |
 | Download photos and files from messages in granted chats, if it holds `media:read`. | Download a file that belongs to a chat outside its grant, even with the file's id. |
 | Learn the titles, usernames and member counts of its granted chats, if it holds `chats:read`. | List the user's chats, or find out whether a chat it was not granted exists. |
 | Ask for access again, or for more. | Approve itself, widen its own grant, or see other apps' grants. |
@@ -91,7 +91,7 @@ data; the chat set determines from which chats. Both apply to every request.
 | Scope | Shown to the user as | Allows | Endpoints and events |
 |---|---|---|---|
 | `messages:read` | New messages | Receiving messages as they arrive, and reading the stored backlog. | `message.new`, `message.edited`, `message.deleted`, `message.reactions` and `poll.updated` events, from `GET /v1/events`, the WebSocket and webhooks. |
-| `history:read` | Past messages | Reading a chat's timeline from Telegram, back before the gateway monitored it. | `GET /v1/chats/{chat_id}/messages` |
+| `history:read` | Past messages | Reading and searching a chat's timeline from Telegram, back before the gateway monitored it. | `GET /v1/chats/{chat_id}/messages`, `GET /v1/messages/search` |
 | `media:read` | Photos and files | Downloading the files attached to messages, and chat photos. Without it, messages still describe their media (kind, size, file name); only the bytes are withheld. | `GET /v1/media/{media_id}` |
 | `chats:read` | Chat names and details | Listing granted chats with title, username, member count, read state, position and mute state, and learning when coverage changes. | `GET /v1/chats`, and the `chat.updated`, `chat.read`, `chat.position`, `monitoring.started` and `monitoring.stopped` events. |
 | `messages:send` | Send and react | Acting on messages **as the user** in the granted chats: sending text and files, optionally formatted or as a reply; forwarding (both chats must be granted); editing and deleting the user's own messages; reacting; voting in polls. Everyone in the chat sees these as the user's. | `POST /v1/chats/{chat_id}/messages` and the [message actions](api.md#message-and-chat-actions) |

@@ -851,7 +851,7 @@ returns a flood wait. `503 telegram_unavailable` when the connection to Telegram
 
 `GET /v1/messages/search` searches messages **through Telegram** (TDLib's local message
 database merged with server search) across visible chats or within a single chat. It requires
-`chats:read` (app or admin token), never opens chats or marks messages read, and keeps the
+`history:read` (app or admin token), never opens chats or marks messages read, and keeps the
 account offline.
 
 ```
@@ -1701,7 +1701,7 @@ per-token budget and carry neither header.
 | app | GET | `/v1/events` | `messages:read` or `chats:read` | Paged backlog |
 | app | GET | `/v1/events/stream` | `messages:read` or `chats:read` | WebSocket stream |
 | app | GET | `/v1/chats/{chat_id}/messages` | `history:read` | History from Telegram (backward paging or `around` context) |
-| app | GET | `/v1/messages/search` | `chats:read` | Full-text message search (global across visible chats or per chat) |
+| app | GET | `/v1/messages/search` | `history:read` | Full-text message search (global across visible chats or per chat) |
 | app | POST | `/v1/chats/{chat_id}/messages` | `messages:send` | Send text or a file as the user |
 | app | POST | `/v1/chats/{chat_id}/forward` | `messages:send` | Forward messages |
 | app | PATCH | `/v1/chats/{chat_id}/messages/{message_id}` | `messages:send` | Edit the account's own message |
