@@ -18,11 +18,26 @@ public enum GatewayServer {
         // cannot carry a JSON 401 through the WebSocket channel.
         EventStream(deps: deps).register(on: open)
 
-        let authed = router.group("/v1").add(middleware: AuthMiddleware(grants: deps.grants, rateLimiter: deps.rateLimiter))
-        AppRoutes(deps: deps).register(on: authed)
+        // Account lifecycle routes (`/v1/accounts`, `/v1/accounts/:account_id`).
+        let accountsGroup = router.group("/v1/accounts")
+            .add(middleware: GlobalAuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter))
+        AccountRoutes(deps: deps).register(on: accountsGroup)
 
+        // Account-scoped routes (`/v1/accounts/:account_id/*`).
+        let scoped = router.group("/v1/accounts/:account_id")
+            .add(middleware: AuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter, scoped: true))
+        AppRoutes(deps: deps).register(on: scoped)
+        let scopedAdmin = scoped.group("/admin").add(middleware: AdminOnlyMiddleware())
+        AdminRoutes(deps: deps).registerAccountScoped(on: scopedAdmin)
+        let scopedAuth = scoped.group("/auth").add(middleware: AdminOnlyMiddleware())
+        AdminRoutes(deps: deps).registerAuthRoutes(on: scopedAuth)
+
+        // Legacy unscoped routes (`/v1/*` and `/v1/admin/*`): 100% backwards-compatible.
+        let authed = router.group("/v1")
+            .add(middleware: AuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter, scoped: false))
+        AppRoutes(deps: deps).register(on: authed)
         let admin = authed.group("/admin").add(middleware: AdminOnlyMiddleware())
-        AdminRoutes(deps: deps).register(on: admin)
+        AdminRoutes(deps: deps).registerLegacyAndGlobal(on: admin)
         return router
     }
 

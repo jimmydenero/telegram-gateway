@@ -10,14 +10,14 @@ struct TGW: AsyncParsableCommand {
         commandName: "tgw",
         abstract: "Telegram Gateway command-line tool.",
         discussion: """
-            Administers the gateway daemon over its local API (daemon, health, monitor, \
+            Administers the gateway daemon over its local API (daemon, health, accounts, monitor, \
             requests, grants, events, search, send, link) and, for development before the daemon is installed, \
             opens TDLib directly (login, whoami, chats, watch, logout). Data lives in \
             ~/Library/Application Support/TelegramGateway/ (TGW_HOME overrides). The direct \
             commands refuse to run while the daemon holds TDLib.
             """,
         subcommands: [
-            DaemonCommand.self, Health.self, MonitorCommand.self, RequestsCommand.self, GrantsCommand.self, EventsCommand.self, Search.self, Send.self, React.self, Edit.self, Delete.self, Forward.self, Vote.self, ReadCommand.self, ChatCommand.self, LinkCommand.self, SecretsCommand.self,
+            DaemonCommand.self, Health.self, AccountsCommand.self, MonitorCommand.self, RequestsCommand.self, GrantsCommand.self, EventsCommand.self, Search.self, Send.self, React.self, Edit.self, Delete.self, Forward.self, Vote.self, ReadCommand.self, ChatCommand.self, LinkCommand.self, SecretsCommand.self,
             Login.self, Whoami.self, Chats.self, Watch.self, Logout.self,
         ]
     )

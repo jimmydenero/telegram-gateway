@@ -663,4 +663,41 @@ struct AppModelTests {
         #expect(GatewayConfig(apiId: 1, apiHash: "0123456789ABCDEF0123456789abcdef").hasCredentials)
         #expect(GatewayConfig(raw: ["api_id": "42", "api_hash": "0123456789abcdef0123456789abcdef"]).apiId == 42)
     }
+
+    @Test("Multi-account: add, sign in, switch, set primary, rename, remove")
+    func multiAccountFlow() async throws {
+        let model = AppModel.preview(.loggedIn, has2FA: false)
+        await model.refresh()
+        #expect(model.accounts.count == 1)
+        #expect(model.primaryAccountId == "default")
+        #expect(model.activeAccountId == "default")
+
+        await model.beginAddAccount(label: "Work")
+        let addedId = try #require(model.addingAccountId)
+        #expect(addedId.hasPrefix("acc_"))
+        #expect(model.accounts.count == 2)
+        #expect(model.addAccountAuth?.authState == .waitQRConfirmation)
+
+        // Complete sign-in on the second account by phone.
+        model.addAccountMode = .phone
+        await model.submitAddAccountPhone("+15559876543")
+        #expect(model.addAccountAuth?.authState == .waitCode)
+        await model.submitAddAccountCode("12345")
+        #expect(model.addingAccountId == nil)
+        #expect(model.selectedAccountId == addedId)
+        #expect(model.readyAccountCount == 2)
+
+        // Promote to primary and rename.
+        await model.setPrimaryAccount(addedId)
+        #expect(model.primaryAccountId == addedId)
+        await model.renameAccount(addedId, label: "Sales")
+        #expect(model.accounts.first { $0.id == addedId }?.label == "Sales")
+
+        // Switch back to default, then remove the second account.
+        await model.selectAccount("default")
+        #expect(model.selectedAccountId == "default")
+        await model.removeAccount(addedId)
+        #expect(model.accounts.count == 1)
+        #expect(model.primaryAccountId == "default")
+    }
 }

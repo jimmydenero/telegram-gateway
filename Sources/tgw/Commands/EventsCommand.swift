@@ -48,15 +48,17 @@ struct EventsCommand: AsyncParsableCommand {
         @Option(name: .customLong("chat"), parsing: .upToNextOption, help: "Only these chat ids.")
         var chats: [String] = []
 
+        @OptionGroup var account: AccountOptions
         @OptionGroup var output: OutputOptions
 
         func run() async throws {
             let client = try Admin.client()
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
             var query: [String] = []
             if let since { query.append("since=\(since)") }
             if let types { query.append("types=\(types)") }
             for chat in chats { query.append("chat_id=\(chat)") }
-            let path = "/v1/events/stream" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
+            let path = "\(prefix)/events/stream" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
             let task = try client.webSocket(path)
             task.resume()
             while true {
@@ -90,11 +92,13 @@ struct EventsCommand: AsyncParsableCommand {
         @Option(help: "Page size (1–1000).")
         var limit = 100
 
+        @OptionGroup var account: AccountOptions
         @OptionGroup var output: OutputOptions
 
         func run() async throws {
             let client = try Admin.client()
-            let json = try Admin.check(try await client.get("/v1/events?since=\(since)&limit=\(limit)"))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            let json = try Admin.check(try await client.get("\(prefix)/events?since=\(since)&limit=\(limit)"))
             if output.json { print(json.pretty()); return }
             for event in json["events"]?.arrayValue ?? [] { print(EventsCommand.line(event)) }
             print("has_more=\(json["has_more"]?.boolValue ?? false) next_since=\(json["next_since"]?.intValue ?? 0) head_seq=\(json["head_seq"]?.intValue ?? 0)")

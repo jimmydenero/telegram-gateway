@@ -16,11 +16,13 @@ struct GrantsCommand: AsyncParsableCommand {
         @Flag(help: "Include revoked grants.")
         var all = false
 
+        @OptionGroup var account: AccountOptions
         @OptionGroup var output: OutputOptions
 
         func run() async throws {
             let client = try Admin.client()
-            let json = try Admin.check(try await client.get("/v1/admin/grants" + (all ? "?include_revoked=true" : "")))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            let json = try Admin.check(try await client.get("\(prefix)/admin/grants" + (all ? "?include_revoked=true" : "")))
             if output.json { print(json.pretty()); return }
             let grants = json["grants"]?.arrayValue ?? []
             if grants.isEmpty { print("no grants"); return }
@@ -42,11 +44,14 @@ struct GrantsCommand: AsyncParsableCommand {
         @Argument(help: "The grant id (grant_…).")
         var id: String
 
+        @OptionGroup var account: AccountOptions
+
         func run() async throws {
             let client = try Admin.client()
-            let json = try Admin.check(try await client.get("/v1/admin/grants/\(id)"))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            let json = try Admin.check(try await client.get("\(prefix)/admin/grants/\(id)"))
             print(json.pretty())
-            let deliveries = try Admin.check(try await client.get("/v1/admin/grants/\(id)/deliveries?limit=10"))
+            let deliveries = try Admin.check(try await client.get("\(prefix)/admin/grants/\(id)/deliveries?limit=10"))
             let rows = deliveries["deliveries"]?.arrayValue ?? []
             if !rows.isEmpty {
                 print("\nrecent deliveries:")
@@ -63,9 +68,12 @@ struct GrantsCommand: AsyncParsableCommand {
         @Argument(help: "The grant id (grant_…).")
         var id: String
 
+        @OptionGroup var account: AccountOptions
+
         func run() async throws {
             let client = try Admin.client()
-            _ = try Admin.check(try await client.delete("/v1/admin/grants/\(id)"))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            _ = try Admin.check(try await client.delete("\(prefix)/admin/grants/\(id)"))
             print("revoked \(id)")
         }
     }
@@ -76,9 +84,12 @@ struct GrantsCommand: AsyncParsableCommand {
         @Argument(help: "The grant id (grant_…).")
         var id: String
 
+        @OptionGroup var account: AccountOptions
+
         func run() async throws {
             let client = try Admin.client()
-            let json = try Admin.check(try await client.post("/v1/admin/grants/\(id)/webhook/resume"))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            let json = try Admin.check(try await client.post("\(prefix)/admin/grants/\(id)/webhook/resume"))
             print("webhook \(json["state"]?.stringValue ?? "") from seq \(json["cursor_seq"]?.intValue ?? 0)")
         }
     }

@@ -11,7 +11,8 @@ extension MessageSender {
 
     /// The shared per-token action budget (the same one as sending), then a live session.
     func limitAndRequireLive(_ principal: Principal) async throws -> any TDLibRequesting {
-        let decision = await rateLimiter.hit("send:\(principal.rateLimitKey)", limit: Self.sendsPerMinute)
+        let key = accountId.map { "send:\($0):\(principal.rateLimitKey)" } ?? "send:\(principal.rateLimitKey)"
+        let decision = await rateLimiter.hit(key, limit: Self.sendsPerMinute)
         guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
         return try await telegram.requireLive()
     }

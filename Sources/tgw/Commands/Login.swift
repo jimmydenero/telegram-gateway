@@ -9,6 +9,7 @@ struct Login: AsyncParsableCommand {
     )
 
     @OptionGroup var credentials: CredentialOptions
+    @OptionGroup var account: AccountOptions
 
     @Option(help: "Phone number in international format (+15551234567). Uses code/password login instead of QR.")
     var phone: String?
@@ -20,7 +21,7 @@ struct Login: AsyncParsableCommand {
         let creds = try credentials.resolve()
         let phone = phone
         let largeQr = largeQr
-        try await Session.run(credentials: creds, command: "login") { session in
+        try await Session.run(credentials: creds, command: "login", account: account.account) { session in
             try await LoginFlow(session: session, phone: phone, largeQr: largeQr).drive()
         }
     }
@@ -94,8 +95,8 @@ struct LoginFlow: Sendable {
             case .ready:
                 try await session.goOffline()
                 let me = try await client.send("getMe")
-                print("\nLogged in as \(Describe.user(me))")
-                print("Data: \(session.paths.tdlib.path)")
+                print("\nLogged in as \(Describe.user(me)) (account: \(session.accountId))")
+                print("Data: \(session.accountPaths.tdlib.path)")
                 return
 
             case .loggingOut, .closing, .closed:

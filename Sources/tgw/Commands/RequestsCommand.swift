@@ -16,11 +16,13 @@ struct RequestsCommand: AsyncParsableCommand {
         @Flag(help: "Include approved, denied and expired requests still retained.")
         var all = false
 
+        @OptionGroup var account: AccountOptions
         @OptionGroup var output: OutputOptions
 
         func run() async throws {
             let client = try Admin.client()
-            let json = try Admin.check(try await client.get("/v1/admin/access-requests" + (all ? "?all=true" : "")))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            let json = try Admin.check(try await client.get("\(prefix)/admin/access-requests" + (all ? "?all=true" : "")))
             if output.json { print(json.pretty()); return }
             let requests = json["access_requests"]?.arrayValue ?? []
             if requests.isEmpty { print(all ? "no access requests" : "no pending access requests"); return }
@@ -55,16 +57,19 @@ struct RequestsCommand: AsyncParsableCommand {
         @Option(parsing: .upToNextOption, help: "Scopes to grant (default: the requested ones).")
         var scopes: [String] = []
 
+        @OptionGroup var account: AccountOptions
+
         func validate() throws {
             if chats.isEmpty == (folder == nil) { throw ValidationError("give either --chats <id…> or --folder <id>") }
         }
 
         func run() async throws {
             let client = try Admin.client()
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
             var body: JSONObjectValue = [:]
             if let folder { body["folder_id"] = .string(folder) } else { body["chat_ids"] = .array(chats.map { .string($0) }) }
             if !scopes.isEmpty { body["scopes"] = .array(scopes.map { .string($0) }) }
-            let grant = try Admin.check(try await client.post("/v1/admin/access-requests/\(id)/approve", .object(body)))
+            let grant = try Admin.check(try await client.post("\(prefix)/admin/access-requests/\(id)/approve", .object(body)))
             print("approved: grant \(grant["id"]?.stringValue ?? "") for \(grant["app"]?["name"]?.stringValue ?? "")")
             print("scopes    \((grant["scopes"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " "))")
             print("effective \(Admin.idList(grant["effective_chat_ids"]))")
@@ -81,9 +86,12 @@ struct RequestsCommand: AsyncParsableCommand {
         @Option(help: "A reason shown to the app.")
         var reason: String?
 
+        @OptionGroup var account: AccountOptions
+
         func run() async throws {
             let client = try Admin.client()
-            _ = try Admin.check(try await client.post("/v1/admin/access-requests/\(id)/deny", ["reason": .optional(reason)]))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            _ = try Admin.check(try await client.post("\(prefix)/admin/access-requests/\(id)/deny", ["reason": .optional(reason)]))
             print("denied \(id)")
         }
     }

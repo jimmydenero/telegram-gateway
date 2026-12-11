@@ -35,6 +35,7 @@ How events are fetched is in [api.md](api.md#events). Which events an app may se
 {
   "v": 1,
   "seq": 4810,
+  "account_id": "default",
   "type": "message.new",
   "occurred_at": "2026-09-29T14:03:07Z",
   "recorded_at": "2026-09-29T14:03:07.412Z",
@@ -46,7 +47,8 @@ How events are fetched is in [api.md](api.md#events). Which events an app may se
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | number | Format version. `1` throughout this document. See [Versioning](#versioning). |
-| `seq` | number | **Sequence number**: the event's position in the gateway's log. Positive, strictly increasing, never reused. An app sees gaps, where events for chats outside its grant are skipped, but never a change of order. It is your cursor and your deduplication key. |
+| `seq` | number | **Sequence number**: the event's position in that account's event log. Positive, strictly increasing per account, never reused. An app sees gaps, where events for chats outside its grant are skipped, but never a change of order. It is your cursor and your deduplication key (paired with `account_id` when consuming multiple accounts). |
+| `account_id` | string | Additive identifier of the gateway account that produced the event (for example `"default"` or `"acc_a1b2c3d4e5f6"`). |
 | `type` | string | One of the [event types](#event-types). Ignore types you do not know. |
 | `occurred_at` | timestamp | When the thing happened. Telegram's own time where Telegram gives one (the message date, the edit date); otherwise the time the gateway learned of it. |
 | `recorded_at` | timestamp | When the gateway appended the event to its log. `recorded_at - occurred_at` is the delivery lag. It can be hours after the Mac was asleep or offline, because the gateway fetches what it missed when it reconnects ([architecture.md](architecture.md#delivery-guarantees)). |

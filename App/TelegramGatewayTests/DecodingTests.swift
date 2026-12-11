@@ -317,4 +317,60 @@ struct DecodingTests {
         """)
         #expect(empty.error.details?.isEmpty == true)
     }
+
+    @Test("GET /v1/accounts and POST /v1/accounts")
+    func multiAccountModels() throws {
+        let list = try decode(AccountList.self, """
+        {
+          "primary_account_id": "default",
+          "accounts": [
+            {
+              "id": "default",
+              "label": "Personal",
+              "is_primary": true,
+              "state": "ready",
+              "tdlib": { "auth_state": "ready", "connection_state": "ready" },
+              "account": { "user_id": "123456789", "display_name": "Ada Lovelace", "username": "ada", "phone_last4": "4567" },
+              "chats": 3,
+              "chats_read": 3,
+              "can_send": true,
+              "monitored_chat_count": 3,
+              "grant_count": 2,
+              "head_seq": 4812,
+              "created_at": "2026-09-29T09:00:12Z"
+            },
+            {
+              "id": "acc_000000000001",
+              "label": "Work",
+              "is_primary": false,
+              "state": "wait_qr_confirmation",
+              "tdlib": { "auth_state": "wait_qr_confirmation", "connection_state": "connecting" },
+              "account": null,
+              "chats": 0,
+              "chats_read": 0,
+              "can_send": false,
+              "monitored_chat_count": 0,
+              "grant_count": 0,
+              "head_seq": 0,
+              "created_at": "2026-09-29T10:00:00Z"
+            }
+          ]
+        }
+        """)
+        #expect(list.primaryAccountId == "default")
+        #expect(list.accounts.count == 2)
+        #expect(list.accounts[0].displayTitle == "Personal")
+        #expect(list.accounts[0].isPrimary)
+        #expect(list.accounts[1].id == "acc_000000000001")
+        #expect(list.accounts[1].state == .waitQRConfirmation)
+
+        let authWithErr = try decode(AuthInfo.self, """
+        {
+          "auth_state": "wait_phone_number",
+          "error": { "code": "duplicate_account", "message": "Already connected", "details": { "existing_account_id": "default" } }
+        }
+        """)
+        #expect(authWithErr.error?.code == "duplicate_account")
+        #expect(authWithErr.error?.details?["existing_account_id"]?.stringValue == "default")
+    }
 }

@@ -46,22 +46,33 @@ actor FakeAPIClient: APIClient {
         case internalError
     }
 
+    private struct AccountSlot {
+        var id: String
+        var label: String?
+        var createdAt: Date
+        var authState: AuthState
+        var qrCounter = 0
+        var authReads = 0
+        var phoneHint: String?
+        var chats: [Chat]
+        var folders: [Folder]
+        var monitored: MonitoredChats
+        var requests: [AccessRequest]
+        var grantsStore: [Grant]
+        var headSeq: Int
+        var accountInfo: Account?
+    }
+
     private var scenario: Scenario
-    private var authState: AuthState
-    private var qrCounter = 0
-    private var authReads = 0
-    private var phoneHint: String?
     private let has2FA: Bool
-    private var chats: [Chat]
-    private var folders: [Folder]
-    private var monitored: MonitoredChats
-    private var requests: [AccessRequest]
-    private var grantsStore: [Grant]
-    private var headSeq = 4812
     private let startedAt = Date().addingTimeInterval(-5 * 3600)
     private var nextGrant = 1
+    private var nextAccount = 1
     private var reloadMode = ReloadMode.works
     private(set) var reloadCalls = 0
+    private var primaryAccountId: String = "default"
+    private var slots: [String: AccountSlot] = [:]
+    private var slotOrder: [String] = []
 
     /// Set to fail every call with this error (tests of the error paths).
     var failure: APIClientError?
@@ -69,16 +80,21 @@ actor FakeAPIClient: APIClient {
     init(scenario: Scenario = .loggedIn, has2FA: Bool = true) {
         self.scenario = scenario
         self.has2FA = has2FA
+        let initialAuth: AuthState
+        var initialPhone: String?
         switch scenario {
-        case .unreachable, .loggedOut: authState = .waitPhoneNumber
-        case .telegramDisabled: authState = .unknown
-        case .waitingForQR: authState = .waitQRConfirmation
-        case .waitingForCode: authState = .waitCode; phoneHint = "+1 555 ••• 4567"
-        case .waitingForPassword: authState = .waitPassword
-        case .loggedIn, .loggedInEmpty, .loggedInQuiet, .reconnecting: authState = .ready
+        case .unreachable, .loggedOut: initialAuth = .waitPhoneNumber
+        case .telegramDisabled: initialAuth = .unknown
+        case .waitingForQR: initialAuth = .waitQRConfirmation
+        case .waitingForCode: initialAuth = .waitCode; initialPhone = "+1 555 ••• 4567"
+        case .waitingForPassword: initialAuth = .waitPassword
+        case .loggedIn, .loggedInEmpty, .loggedInQuiet, .reconnecting: initialAuth = .ready
         }
-        chats = Fixtures.chats
-        folders = Fixtures.folders
+        var chats = Fixtures.chats
+        var folders = Fixtures.folders
+        var monitored: MonitoredChats
+        let requests: [AccessRequest]
+        var grantsStore: [Grant]
         switch scenario {
         case .loggedIn, .reconnecting:
             monitored = MonitoredChats(chatIds: ["-1001111111111"], folderIds: ["3"], effectiveChatIds: [])
@@ -94,6 +110,41 @@ actor FakeAPIClient: APIClient {
             grantsStore = []
         }
         (monitored, chats, folders, grantsStore) = Self.recompute(monitored: monitored, chats: chats, folders: folders, grants: grantsStore)
+        let primarySlot = AccountSlot(
+            id: "default", label: nil, createdAt: startedAt, authState: initialAuth, phoneHint: initialPhone,
+            chats: chats, folders: folders, monitored: monitored, requests: requests, grantsStore: grantsStore,
+            headSeq: 4812,
+            accountInfo: Account(userId: "123456789", displayName: "Ada Lovelace", username: "ada", phoneLast4: "4567")
+        )
+        slots["default"] = primarySlot
+        slotOrder = ["default"]
+    }
+
+    private func resolveSlotId(_ accountId: String?) throws -> String {
+        let id = accountId ?? primaryAccountId
+        guard slots[id] != nil else {
+            throw APIClientError.api(APIError(code: "account_not_found", message: "No account \(id).", details: ["account_id": .string(id)]), status: 404, passwordHint: nil)
+        }
+        return id
+    }
+
+    private func tdlib(for slot: AccountSlot) -> TDLibState {
+        let connected: Bool = if case .reconnecting = scenario { false } else { slot.authState == .ready }
+        return TDLibState(authState: slot.authState, connectionState: connected ? .ready : .connecting)
+    }
+
+    private func summary(for slot: AccountSlot) -> AccountSummary {
+        let state = tdlib(for: slot)
+        let info = slot.authState == .ready ? slot.accountInfo : nil
+        return AccountSummary(
+            id: slot.id, label: slot.label, isPrimary: slot.id == primaryAccountId,
+            state: slot.authState, tdlib: state, account: info,
+            chats: slot.monitored.effectiveChatIds.count, chatsRead: slot.monitored.effectiveChatIds.count,
+            canSend: slot.authState == .ready && state.connectionState == .ready,
+            monitoredChatCount: slot.monitored.effectiveChatIds.count,
+            grantCount: slot.grantsStore.filter { $0.revokedAt == nil }.count,
+            headSeq: slot.headSeq, createdAt: slot.createdAt
+        )
     }
 
     // MARK: Test hooks
@@ -105,37 +156,58 @@ actor FakeAPIClient: APIClient {
     /// Simulates the gateway process being restarted: it reads its configuration again, so a
     /// Telegram session that was off comes up.
     func simulateRestarted() {
-        if authState == .unknown { authState = .waitPhoneNumber }
+        for id in slotOrder {
+            if slots[id]?.authState == .unknown { slots[id]?.authState = .waitPhoneNumber }
+        }
     }
 
     /// Simulates the QR code being scanned on the phone.
-    func simulateQRScanned() {
-        guard authState == .waitQRConfirmation else { return }
-        authState = has2FA ? .waitPassword : .ready
+    func simulateQRScanned(accountId: String? = nil) {
+        let id = accountId ?? primaryAccountId
+        guard slots[id]?.authState == .waitQRConfirmation else { return }
+        slots[id]?.authState = has2FA ? .waitPassword : .ready
     }
 
-    func addPendingRequest(_ request: AccessRequest) { requests.append(request) }
+    func addPendingRequest(_ request: AccessRequest, accountId: String? = nil) {
+        let id = accountId ?? primaryAccountId
+        slots[id]?.requests.append(request)
+    }
 
     // MARK: Health and status
 
     func health() async throws -> Health {
         try gate()
-        return Health(status: authState == .ready ? "ok" : "degraded", version: "0.1.0-fake", startedAt: startedAt, time: Date(), tdlib: tdlib, headSeq: headSeq)
+        let primary = slots[primaryAccountId]
+        let state = primary.map(tdlib(for:)) ?? TDLibState(authState: .unknown, connectionState: .waitingForNetwork)
+        let readyCount = slotOrder.compactMap { slots[$0] }.filter { $0.authState == .ready }.count
+        return Health(
+            status: state.authState == .ready ? "ok" : "degraded",
+            version: "0.1.0-fake", startedAt: startedAt, time: Date(),
+            tdlib: state, headSeq: primary?.headSeq ?? 0,
+            accountsCount: slotOrder.count, readyAccountsCount: readyCount
+        )
     }
 
-    func adminStatus() async throws -> AdminStatus {
+    func adminStatus(accountId: String?) async throws -> AdminStatus {
         try gate()
-        let account = authState == .ready ? Account(userId: "123456789", displayName: "Ada Lovelace", username: "ada", phoneLast4: "4567") : nil
-        let paused = grantsStore.filter { $0.webhook?.state == .paused }.count
-        let active = grantsStore.filter { $0.webhook?.state == .active }.count
-        let retrying = grantsStore.filter { $0.webhook?.state == .retrying }.count
+        let id = try resolveSlotId(accountId)
+        let slot = slots[id]!
+        let account = slot.authState == .ready ? slot.accountInfo : nil
+        let activeGrants = slot.grantsStore.filter { $0.revokedAt == nil }
+        let paused = activeGrants.filter { $0.webhook?.state == .paused }.count
+        let active = activeGrants.filter { $0.webhook?.state == .active }.count
+        let retrying = activeGrants.filter { $0.webhook?.state == .retrying }.count
+        let allSummaries = accountId == nil ? slotOrder.compactMap { slots[$0] }.map(summary(for:)) : nil
         return AdminStatus(
-            status: authState == .ready ? "ok" : "degraded", version: "0.1.0-fake", startedAt: startedAt, time: Date(),
-            tdlib: tdlib, headSeq: headSeq, account: account,
-            monitoredChatCount: monitored.effectiveChatIds.count, grantCount: grantsStore.count,
+            status: slot.authState == .ready ? "ok" : "degraded", version: "0.1.0-fake", startedAt: startedAt, time: Date(),
+            tdlib: tdlib(for: slot), headSeq: slot.headSeq, account: account,
+            monitoredChatCount: slot.monitored.effectiveChatIds.count, grantCount: activeGrants.count,
             webhooks: WebhookCounts(active: active, retrying: retrying, paused: paused),
             eventsLastHour: 37, oldestSeq: 1, mediaCacheBytes: 128 * 1024 * 1024,
-            backfill: BackfillStatus(inProgress: false, chatsPending: 0))
+            backfill: BackfillStatus(inProgress: false, chatsPending: 0),
+            primaryAccountId: accountId == nil ? primaryAccountId : nil,
+            accounts: allSummaries
+        )
     }
 
     func reload() async throws -> ReloadResult {
@@ -154,123 +226,181 @@ actor FakeAPIClient: APIClient {
         case .stuck:
             return ReloadResult(telegram: .started)
         case .works:
-            guard authState == .unknown else { return ReloadResult(telegram: .unchanged) }
-            authState = .waitPhoneNumber
-            return ReloadResult(telegram: .started)
+            var startedAny = false
+            for id in slotOrder where slots[id]?.authState == .unknown {
+                slots[id]?.authState = .waitPhoneNumber
+                startedAny = true
+            }
+            return ReloadResult(telegram: startedAny ? .started : .unchanged)
         }
     }
 
-    private var tdlib: TDLibState {
-        let connected: Bool = if case .reconnecting = scenario { false } else { authState == .ready }
-        return TDLibState(authState: authState, connectionState: connected ? .ready : .connecting)
+    // MARK: Accounts
+
+    func listAccounts() async throws -> AccountList {
+        try gate()
+        return AccountList(primaryAccountId: primaryAccountId, accounts: slotOrder.compactMap { slots[$0] }.map(summary(for:)))
+    }
+
+    func createAccount(label: String?) async throws -> AccountEnvelope {
+        try gate()
+        let hex = String(format: "%012x", nextAccount)
+        nextAccount += 1
+        let id = "acc_\(hex)"
+        let slot = AccountSlot(
+            id: id, label: label, createdAt: Date(), authState: .waitPhoneNumber, phoneHint: nil,
+            chats: Fixtures.chats, folders: Fixtures.folders,
+            monitored: MonitoredChats(chatIds: [], folderIds: [], effectiveChatIds: []),
+            requests: [], grantsStore: [], headSeq: 0,
+            accountInfo: Account(userId: "\(900_000_000 + nextAccount)", displayName: label ?? "Account \(nextAccount)", username: "user\(nextAccount)", phoneLast4: "9999")
+        )
+        slots[id] = slot
+        slotOrder.append(id)
+        return AccountEnvelope(account: summary(for: slot), status: try await adminStatus(accountId: id), primaryAccountId: primaryAccountId)
+    }
+
+    func updateAccount(id: String, label: String?, primary: Bool?) async throws -> AccountEnvelope {
+        try gate()
+        let resolved = try resolveSlotId(id)
+        if let label { slots[resolved]?.label = label }
+        if primary == true { primaryAccountId = resolved }
+        return AccountEnvelope(account: summary(for: slots[resolved]!), status: nil, primaryAccountId: primaryAccountId)
+    }
+
+    func deleteAccount(id: String, force: Bool) async throws {
+        try gate()
+        let resolved = try resolveSlotId(id)
+        slots.removeValue(forKey: resolved)
+        slotOrder.removeAll { $0 == resolved }
+        if primaryAccountId == resolved {
+            primaryAccountId = slotOrder.first ?? ""
+        }
     }
 
     // MARK: Login
 
-    func auth() async throws -> AuthInfo {
+    func auth(accountId: String?) async throws -> AuthInfo {
         try gate()
-        authReads += 1
+        let id = try resolveSlotId(accountId)
+        slots[id]!.authReads += 1
         // A real link changes every ~30s; here every 8 reads (16s at the 2s poll).
-        if authState == .waitQRConfirmation, authReads % 8 == 0 { qrCounter += 1 }
-        return authInfo
+        if slots[id]!.authState == .waitQRConfirmation, slots[id]!.authReads % 8 == 0 {
+            slots[id]!.qrCounter += 1
+        }
+        return authInfo(for: slots[id]!)
     }
 
-    private var authInfo: AuthInfo {
-        switch authState {
+    private func authInfo(for slot: AccountSlot) -> AuthInfo {
+        switch slot.authState {
         case .waitQRConfirmation:
-            AuthInfo(authState: authState, qrLink: "tg://login?token=" + Fixtures.qrTokens[qrCounter % Fixtures.qrTokens.count])
+            AuthInfo(authState: slot.authState, qrLink: "tg://login?token=" + Fixtures.qrTokens[slot.qrCounter % Fixtures.qrTokens.count])
         case .waitCode:
-            AuthInfo(authState: authState, phoneHint: phoneHint, codeType: "telegram_message")
+            AuthInfo(authState: slot.authState, phoneHint: slot.phoneHint, codeType: "telegram_message")
         case .waitPassword:
-            AuthInfo(authState: authState, passwordHint: "pet")
+            AuthInfo(authState: slot.authState, passwordHint: "pet")
         default:
-            AuthInfo(authState: authState)
+            AuthInfo(authState: slot.authState)
         }
     }
 
-    func requestQRLogin() async throws -> AuthInfo {
+    func requestQRLogin(accountId: String?) async throws -> AuthInfo {
         try gate()
-        try requireTelegram()
-        qrCounter += 1
-        authState = .waitQRConfirmation
-        return authInfo
+        let id = try resolveSlotId(accountId)
+        try requireTelegram(slots[id]!)
+        slots[id]!.qrCounter += 1
+        slots[id]!.authState = .waitQRConfirmation
+        return authInfo(for: slots[id]!)
     }
 
-    func submitPhoneNumber(_ phoneNumber: String) async throws -> AuthInfo {
+    func submitPhoneNumber(_ phoneNumber: String, accountId: String?) async throws -> AuthInfo {
         try gate()
-        try requireTelegram()
+        let id = try resolveSlotId(accountId)
+        try requireTelegram(slots[id]!)
         guard phoneNumber.hasPrefix("+"), phoneNumber.count >= 8 else {
             throw invalid("phone_number", "Phone number must be in international format, e.g. +15551234567.")
         }
-        phoneHint = phoneNumber
-        authState = .waitCode
-        return authInfo
+        slots[id]!.phoneHint = phoneNumber
+        slots[id]!.authState = .waitCode
+        return authInfo(for: slots[id]!)
     }
 
-    func submitCode(_ code: String) async throws -> AuthInfo {
+    func submitCode(_ code: String, accountId: String?) async throws -> AuthInfo {
         try gate()
+        let id = try resolveSlotId(accountId)
         guard code == "12345" else { throw invalid("code", "The code is wrong. Try 12345 in the fake gateway.") }
-        authState = has2FA ? .waitPassword : .ready
-        return authInfo
+        slots[id]!.authState = has2FA ? .waitPassword : .ready
+        return authInfo(for: slots[id]!)
     }
 
-    func submitPassword(_ password: String) async throws -> AuthInfo {
+    func submitPassword(_ password: String, accountId: String?) async throws -> AuthInfo {
         try gate()
+        let id = try resolveSlotId(accountId)
         guard password == "hunter2" else {
             throw APIClientError.api(APIError(code: "invalid_request", message: "The password is wrong.", details: ["field": .string("password"), "reason": .string("wrong_password")]), status: 400, passwordHint: "pet")
         }
-        authState = .ready
-        return authInfo
+        slots[id]!.authState = .ready
+        return authInfo(for: slots[id]!)
     }
 
-    func submitEmailAddress(_ email: String) async throws -> AuthInfo {
+    func submitEmailAddress(_ email: String, accountId: String?) async throws -> AuthInfo {
         try gate()
-        authState = .waitEmailCode
-        return authInfo
+        let id = try resolveSlotId(accountId)
+        slots[id]!.authState = .waitEmailCode
+        return authInfo(for: slots[id]!)
     }
 
-    func submitEmailCode(_ code: String) async throws -> AuthInfo {
+    func submitEmailCode(_ code: String, accountId: String?) async throws -> AuthInfo {
         try gate()
-        authState = has2FA ? .waitPassword : .ready
-        return authInfo
+        let id = try resolveSlotId(accountId)
+        slots[id]!.authState = has2FA ? .waitPassword : .ready
+        return authInfo(for: slots[id]!)
     }
 
-    func logout() async throws {
+    func logout(accountId: String?) async throws {
         try gate()
-        authState = .waitPhoneNumber
+        let id = try resolveSlotId(accountId)
+        slots[id]!.authState = .waitPhoneNumber
     }
 
     // MARK: Chats
 
-    func allChats() async throws -> [Chat] {
+    func allChats(accountId: String?) async throws -> [Chat] {
         try gate()
-        try requireLogin()
-        return chats
+        let id = try resolveSlotId(accountId)
+        try requireLogin(slots[id]!)
+        return slots[id]!.chats
     }
 
-    func folders() async throws -> [Folder] {
+    func folders(accountId: String?) async throws -> [Folder] {
         try gate()
-        try requireLogin()
-        return folders
+        let id = try resolveSlotId(accountId)
+        try requireLogin(slots[id]!)
+        return slots[id]!.folders
     }
 
-    func monitoredChats() async throws -> MonitoredChats {
+    func monitoredChats(accountId: String?) async throws -> MonitoredChats {
         try gate()
-        return monitored
+        let id = try resolveSlotId(accountId)
+        return slots[id]!.monitored
     }
 
-    func setMonitoredChats(chatIds: [String], folderIds: [String]) async throws -> MonitoredChats {
+    func setMonitoredChats(chatIds: [String], folderIds: [String], accountId: String?) async throws -> MonitoredChats {
         try gate()
-        for id in chatIds where !chats.contains(where: { $0.id == id }) {
-            throw APIClientError.api(APIError(code: "chat_not_monitorable", message: "Unknown chat \(id).", details: ["chat_id": .string(id)]), status: 400, passwordHint: nil)
+        let id = try resolveSlotId(accountId)
+        for chatId in chatIds where !slots[id]!.chats.contains(where: { $0.id == chatId }) {
+            throw APIClientError.api(APIError(code: "chat_not_monitorable", message: "Unknown chat \(chatId).", details: ["chat_id": .string(chatId)]), status: 400, passwordHint: nil)
         }
-        monitored = MonitoredChats(chatIds: chatIds, folderIds: folderIds, effectiveChatIds: [])
-        recomputeMonitored()
-        return monitored
+        slots[id]!.monitored = MonitoredChats(chatIds: chatIds, folderIds: folderIds, effectiveChatIds: [])
+        recomputeMonitored(for: id)
+        return slots[id]!.monitored
     }
 
-    private func recomputeMonitored() {
-        (monitored, chats, folders, grantsStore) = Self.recompute(monitored: monitored, chats: chats, folders: folders, grants: grantsStore)
+    private func recomputeMonitored(for id: String) {
+        guard var slot = slots[id] else { return }
+        (slot.monitored, slot.chats, slot.folders, slot.grantsStore) = Self.recompute(
+            monitored: slot.monitored, chats: slot.chats, folders: slot.folders, grants: slot.grantsStore
+        )
+        slots[id] = slot
     }
 
     /// Derives `effective_chat_ids`, `is_monitored` flags and every grant's effective set
@@ -288,10 +418,6 @@ actor FakeAPIClient: APIClient {
         return (monitored, chats, folders, grants)
     }
 
-    private func effectiveIds(for chats: GrantChats) -> [String] {
-        Self.effectiveIds(for: chats, monitored: monitored, folders: folders)
-    }
-
     private static func effectiveIds(for chats: GrantChats, monitored: MonitoredChats, folders: [Folder]) -> [String] {
         let granted: Set<String>
         if chats.isFolder, let folder = folders.first(where: { $0.id == chats.folderId }) {
@@ -304,17 +430,19 @@ actor FakeAPIClient: APIClient {
 
     // MARK: Access requests and grants
 
-    func accessRequests() async throws -> [AccessRequest] {
+    func accessRequests(accountId: String?) async throws -> [AccessRequest] {
         try gate()
-        return requests.filter { $0.status == .pending }
+        let id = try resolveSlotId(accountId)
+        return slots[id]!.requests.filter { $0.status == .pending }
     }
 
-    func approve(requestId: String, selection: GrantChatSelection, scopes: [String]?) async throws -> Grant {
+    func approve(requestId: String, selection: GrantChatSelection, scopes: [String]?, accountId: String?) async throws -> Grant {
         try gate()
-        guard let index = requests.firstIndex(where: { $0.requestId == requestId }) else {
+        let id = try resolveSlotId(accountId)
+        guard let index = slots[id]!.requests.firstIndex(where: { $0.requestId == requestId }) else {
             throw APIClientError.api(APIError(code: "not_found", message: "No such request.", details: [:]), status: 404, passwordHint: nil)
         }
-        let request = requests[index]
+        let request = slots[id]!.requests[index]
         guard request.status == .pending else {
             throw APIClientError.api(APIError(code: "already_resolved", message: "Already \(request.status.rawValue).", details: ["status": .string(request.status.rawValue)]), status: 409, passwordHint: nil)
         }
@@ -325,57 +453,63 @@ actor FakeAPIClient: APIClient {
         let grantChats: GrantChats
         switch selection {
         case .chats(let ids):
-            for id in ids where !monitored.effectiveChatIds.contains(id) {
-                throw APIClientError.api(APIError(code: "chat_not_monitored", message: "Chat \(id) is not monitored.", details: ["chat_id": .string(id)]), status: 400, passwordHint: nil)
+            for cid in ids where !slots[id]!.monitored.effectiveChatIds.contains(cid) {
+                throw APIClientError.api(APIError(code: "chat_not_monitored", message: "Chat \(cid) is not monitored.", details: ["chat_id": .string(cid)]), status: 400, passwordHint: nil)
             }
             grantChats = GrantChats(mode: "list", chatIds: ids, folderId: nil, folderTitle: nil)
         case .folder(let folderId):
-            guard let folder = folders.first(where: { $0.id == folderId }), folder.isMonitored else {
+            guard let folder = slots[id]!.folders.first(where: { $0.id == folderId }), folder.isMonitored else {
                 throw APIClientError.api(APIError(code: "folder_not_monitored", message: "Folder \(folderId) is not monitored.", details: ["folder_id": .string(folderId)]), status: 400, passwordHint: nil)
             }
             grantChats = GrantChats(mode: "folder", chatIds: nil, folderId: folder.id, folderTitle: folder.title)
         }
         let webhook = request.webhookUrl.map {
-            WebhookStatus(url: $0, state: .active, cursorSeq: headSeq, pendingEvents: 0, lastDeliveryAt: nil, lastError: nil, pausedAt: nil)
+            WebhookStatus(url: $0, state: .active, cursorSeq: slots[id]!.headSeq, pendingEvents: 0, lastDeliveryAt: nil, lastError: nil, pausedAt: nil)
         }
         let grant = Grant(
             id: "grant_fake\(nextGrant)", app: AppInfo(name: request.name, description: request.description),
-            scopes: grantedScopes, chats: grantChats, effectiveChatIds: effectiveIds(for: grantChats),
+            scopes: grantedScopes, chats: grantChats,
+            effectiveChatIds: Self.effectiveIds(for: grantChats, monitored: slots[id]!.monitored, folders: slots[id]!.folders),
             webhook: webhook, createdAt: Date(), lastSeenAt: nil, revokedAt: nil)
         nextGrant += 1
-        grantsStore.append(grant)
-        requests[index].status = .approved
+        slots[id]!.grantsStore.append(grant)
+        slots[id]!.requests[index].status = .approved
         return grant
     }
 
-    func deny(requestId: String, reason: String?) async throws {
+    func deny(requestId: String, reason: String?, accountId: String?) async throws {
         try gate()
-        guard let index = requests.firstIndex(where: { $0.requestId == requestId }) else { return }
-        requests[index].status = .denied
+        let id = try resolveSlotId(accountId)
+        guard let index = slots[id]!.requests.firstIndex(where: { $0.requestId == requestId }) else { return }
+        slots[id]!.requests[index].status = .denied
     }
 
-    func grants() async throws -> [Grant] {
+    func grants(accountId: String?) async throws -> [Grant] {
         try gate()
-        return grantsStore.filter { $0.revokedAt == nil }
+        let id = try resolveSlotId(accountId)
+        return slots[id]!.grantsStore.filter { $0.revokedAt == nil }
     }
 
-    func grantDetail(id: String) async throws -> GrantDetail {
+    func grantDetail(id grantId: String, accountId: String?) async throws -> GrantDetail {
         try gate()
-        guard let grant = grantsStore.first(where: { $0.id == id }) else {
+        let id = try resolveSlotId(accountId)
+        guard let grant = slots[id]!.grantsStore.first(where: { $0.id == grantId }) else {
             throw APIClientError.api(APIError(code: "not_found", message: "No such grant.", details: [:]), status: 404, passwordHint: nil)
         }
         return GrantDetail(grant: grant, stats: GrantStats(eventsDelivered24h: 812, websocketConnections: 1))
     }
 
-    func revoke(grantId: String) async throws {
+    func revoke(grantId: String, accountId: String?) async throws {
         try gate()
-        guard let index = grantsStore.firstIndex(where: { $0.id == grantId }) else { return }
-        grantsStore[index].revokedAt = Date()
+        let id = try resolveSlotId(accountId)
+        guard let index = slots[id]!.grantsStore.firstIndex(where: { $0.id == grantId }) else { return }
+        slots[id]!.grantsStore[index].revokedAt = Date()
     }
 
-    func resumeWebhook(grantId: String) async throws {
+    func resumeWebhook(grantId: String, accountId: String?) async throws {
         try gate()
-        guard let index = grantsStore.firstIndex(where: { $0.id == grantId }), var webhook = grantsStore[index].webhook else {
+        let id = try resolveSlotId(accountId)
+        guard let index = slots[id]!.grantsStore.firstIndex(where: { $0.id == grantId }), var webhook = slots[id]!.grantsStore[index].webhook else {
             throw APIClientError.api(APIError(code: "webhook_not_configured", message: "No webhook.", details: [:]), status: 409, passwordHint: nil)
         }
         guard webhook.state == .paused else {
@@ -384,11 +518,12 @@ actor FakeAPIClient: APIClient {
         webhook.state = .active
         webhook.pausedAt = nil
         webhook.lastError = nil
-        grantsStore[index].webhook = webhook
+        slots[id]!.grantsStore[index].webhook = webhook
     }
 
-    func deliveries(grantId: String, limit: Int) async throws -> [Delivery] {
+    func deliveries(grantId: String, limit: Int, accountId: String?) async throws -> [Delivery] {
         try gate()
+        _ = try resolveSlotId(accountId)
         return Array(Fixtures.deliveries.prefix(limit))
     }
 
@@ -400,15 +535,15 @@ actor FakeAPIClient: APIClient {
     }
 
     /// Login calls need a Telegram session; a gateway without a key answers 503.
-    private func requireTelegram() throws {
-        guard authState.isTelegramRunning else {
-            throw APIClientError.api(APIError(code: "not_logged_in", message: "The gateway has no Telegram session.", details: ["auth_state": .string(authState.rawValue)]), status: 503, passwordHint: nil)
+    private func requireTelegram(_ slot: AccountSlot) throws {
+        guard slot.authState.isTelegramRunning else {
+            throw APIClientError.api(APIError(code: "not_logged_in", message: "The gateway has no Telegram session.", details: ["auth_state": .string(slot.authState.rawValue)]), status: 503, passwordHint: nil)
         }
     }
 
-    private func requireLogin() throws {
-        guard authState == .ready else {
-            throw APIClientError.api(APIError(code: "not_logged_in", message: "The gateway has no Telegram session yet.", details: ["auth_state": .string(authState.rawValue)]), status: 503, passwordHint: nil)
+    private func requireLogin(_ slot: AccountSlot) throws {
+        guard slot.authState == .ready else {
+            throw APIClientError.api(APIError(code: "not_logged_in", message: "The gateway has no Telegram session yet.", details: ["auth_state": .string(slot.authState.rawValue)]), status: 503, passwordHint: nil)
         }
     }
 

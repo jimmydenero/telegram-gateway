@@ -35,14 +35,18 @@ an app receives is in [events.md](events.md).
 Two sets of chats determine what an app receives. (A **chat** is any Telegram conversation: a
 channel, a group, or a private conversation.)
 
-**Monitored chats** are the chats the gateway watches at all. The user picks them in the
-gateway's menu bar app. Only messages in monitored chats are written to the gateway's event
-log. Unmonitored messages are excluded from that log and app delivery, although TDLib
-maintains its own encrypted cache. The monitored set is global across applications.
+**Monitored chats** are the chats the gateway watches for a given Telegram account. The user
+picks them per account in the gateway's menu bar app or via `tgw monitor --account <id>`.
+Only messages in monitored chats are written to that account's event log. Unmonitored messages
+are excluded from that log and app delivery, although TDLib maintains its own encrypted cache.
+The monitored set is per account and shared across applications granted access to that account.
 
-**Granted chats** are, for one app, the chats that app may read. A **grant** is the record of
-one app's access: its name, its scopes, its chats and its token. The user creates a grant by
-approving the app's access request.
+**Granted chats** are, for one app, the chats that app may read on its owning account. A
+**grant** is bound to a single account (stamped with `account_id`) and records one app's
+access: its name, its scopes, its chats and its token. An app token can never access another
+account's scoped routes (`401 invalid_token`), and unscoped `/v1/*` requests made with an app
+token automatically route to its owning account regardless of which account is primary. The
+user creates a grant by approving the app's access request.
 
 One rule ties the two together:
 

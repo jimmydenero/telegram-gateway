@@ -8,6 +8,7 @@ struct Chats: AsyncParsableCommand {
     )
 
     @OptionGroup var credentials: CredentialOptions
+    @OptionGroup var account: AccountOptions
 
     @Option(help: "How many chats to print, most recent first.")
     var limit = 50
@@ -15,7 +16,7 @@ struct Chats: AsyncParsableCommand {
     func run() async throws {
         let creds = try credentials.resolve()
         let limit = limit
-        try await Session.run(credentials: creds, command: "chats") { session in
+        try await Session.run(credentials: creds, command: "chats", account: account.account) { session in
             try await session.resume()
             let client = session.client
             try await ChatList.loadAll(client)

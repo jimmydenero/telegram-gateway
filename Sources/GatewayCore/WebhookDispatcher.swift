@@ -64,6 +64,7 @@ public actor WebhookDispatcher {
     private let http: any WebhookHTTPClient
     private let clock: any GatewayClock
     private let logger: Logger
+    private let accountId: String?
 
     private var loops: [String: Task<Void, Never>] = [:]
     private var wakers: [String: AsyncStream<Void>.Continuation] = [:]
@@ -71,7 +72,7 @@ public actor WebhookDispatcher {
 
     public init(
         store: Store, eventLog: EventLog, grants: Grants, http: any WebhookHTTPClient,
-        clock: any GatewayClock = SystemClock(), logger: Logger = Logger(label: "webhooks")
+        clock: any GatewayClock = SystemClock(), logger: Logger = Logger(label: "webhooks"), accountId: String? = nil
     ) {
         self.store = store
         self.eventLog = eventLog
@@ -79,6 +80,7 @@ public actor WebhookDispatcher {
         self.http = http
         self.clock = clock
         self.logger = logger
+        self.accountId = accountId
     }
 
     // MARK: Lifecycle
@@ -231,7 +233,7 @@ public actor WebhookDispatcher {
             }
             delivery.sentAt = clock.now
             try await store.updateDelivery(delivery)
-            let body = WebhookDispatcher.body(deliveryId: delivery.id, grantId: grantId, sentAt: delivery.sentAt, events: events)
+            let body = WebhookDispatcher.body(deliveryId: delivery.id, grantId: grantId, sentAt: delivery.sentAt, events: events, accountId: accountId)
             let headers: [(String, String)] = [
                 ("Content-Type", "application/json; charset=utf-8"),
                 ("User-Agent", "TelegramGateway/1"),
@@ -325,14 +327,15 @@ public actor WebhookDispatcher {
     }
 
     /// The delivery body, byte-exact: this is what gets signed.
-    public static func body(deliveryId: String, grantId: String, sentAt: Date, events: [Event]) -> Data {
-        let json: JSONValue = [
+    public static func body(deliveryId: String, grantId: String, sentAt: Date, events: [Event], accountId: String? = nil) -> Data {
+        var object: JSONObjectValue = [
             "v": .number(Double(Event.formatVersion)),
             "delivery_id": .string(deliveryId),
             "grant_id": .string(grantId),
             "sent_at": .date(sentAt),
-            "events": .array(events.map { $0.json() }),
+            "events": .array(events.map { $0.json(accountId: accountId) }),
         ]
-        return json.serialized()
+        if let accountId { object["account_id"] = .string(accountId) }
+        return JSONValue.object(object).serialized()
     }
 }

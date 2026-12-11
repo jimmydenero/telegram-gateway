@@ -5,6 +5,7 @@ import GatewayCore
 struct Health: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Show the daemon's health (GET /v1/health) and, with the admin token, its full status.")
 
+    @OptionGroup var account: AccountOptions
     @OptionGroup var output: OutputOptions
 
     func run() async throws {
@@ -14,7 +15,9 @@ struct Health: AsyncParsableCommand {
         let health = try Admin.check(try await anonymous.get("/v1/health"))
         var status: JSONValue?
         if let admin = try? Admin.client() {
-            status = try Admin.check(try await admin.get("/v1/admin/status"))
+            let accountId = try await Admin.resolveAccountId(account.account, client: admin)
+            let prefix = Admin.prefix(accountId: accountId)
+            status = try Admin.check(try await admin.get("\(prefix)/admin/status"))
         }
         if output.json {
             print((status ?? health).pretty())
@@ -30,6 +33,19 @@ struct Health: AsyncParsableCommand {
         if status != nil {
             print("monitored     \(s["monitored_chat_count"]?.intValue ?? 0) chats   grants \(s["grant_count"]?.intValue ?? 0)   webhooks active=\(s["webhooks"]?["active"]?.intValue ?? 0) retrying=\(s["webhooks"]?["retrying"]?.intValue ?? 0) paused=\(s["webhooks"]?["paused"]?.intValue ?? 0)")
             print("backfill      in_progress=\(s["backfill"]?["in_progress"]?.boolValue ?? false) chats_pending=\(s["backfill"]?["chats_pending"]?.intValue ?? 0)   media_cache=\(s["media_cache_bytes"]?.intValue ?? 0) bytes")
+        }
+        if let accounts = s["accounts"]?.arrayValue, accounts.count > 1 {
+            print("accounts      \(accounts.count) configured (primary: \(s["primary_account_id"]?.stringValue ?? "-"))")
+            for item in accounts {
+                let id = item["id"]?.stringValue ?? "?"
+                let mark = item["is_primary"]?.boolValue == true ? "*" : " "
+                let state = item["state"]?.stringValue ?? "?"
+                let label = item["label"]?.stringValue.map { " [\($0)]" } ?? ""
+                let user = item["account"]?["username"]?.stringValue.map { " @\($0)" }
+                    ?? item["account"]?["display_name"]?.stringValue.map { " \($0)" }
+                    ?? ""
+                print("  \(mark) \(id)\(label)  state=\(state)\(user)  monitored=\(item["monitored_chat_count"]?.intValue ?? 0)  head_seq=\(item["head_seq"]?.intValue ?? 0)")
+            }
         }
         for link in s["links"]?.arrayValue ?? [] {
             let state = link["state"]?.stringValue ?? "?"

@@ -8,10 +8,11 @@ struct Whoami: AsyncParsableCommand {
     )
 
     @OptionGroup var credentials: CredentialOptions
+    @OptionGroup var account: AccountOptions
 
     func run() async throws {
         let creds = try credentials.resolve()
-        try await Session.run(credentials: creds, command: "whoami") { session in
+        try await Session.run(credentials: creds, command: "whoami", account: account.account) { session in
             try await session.resume()
             let me = try await session.client.send("getMe")
             print(Describe.user(me))

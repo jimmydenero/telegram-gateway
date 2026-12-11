@@ -13,6 +13,7 @@ struct Watch: AsyncParsableCommand {
     )
 
     @OptionGroup var credentials: CredentialOptions
+    @OptionGroup var account: AccountOptions
 
     @Argument(help: "Chat ids to watch (from `tgw chats`).")
     var chatIds: [Int64] = []
@@ -30,7 +31,7 @@ struct Watch: AsyncParsableCommand {
         let creds = try credentials.resolve()
         let wanted = Set(chatIds)
         let all = all
-        try await Session.run(credentials: creds, command: "watch") { session in
+        try await Session.run(credentials: creds, command: "watch", account: account.account) { session in
             try await session.resume()
             let client = session.client
 

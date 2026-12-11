@@ -51,18 +51,23 @@ struct ErrorMiddleware: RouterMiddleware {
     }
 }
 
-/// Resolves the bearer token into a `Principal`, applies the per-token request budget
-/// (600/min) and adds `X-RateLimit-*` to the response (docs/api.md "Rate limits").
+/// Resolves the bearer token into a `Principal` and target `AccountRuntime`, applies the
+/// per-token (and per-account for admin) request budget (600/min) and adds `X-RateLimit-*`
+/// to the response (docs/api.md "Rate limits").
 struct AuthMiddleware: RouterMiddleware {
     typealias Context = GatewayRequestContext
     static let requestsPerMinute = 600
 
-    let grants: Grants
+    let accounts: AccountManager
     let rateLimiter: RateLimiter
+    /// When true, resolves `:account_id` from route parameters; when false, routes legacy `/v1/*`.
+    let scoped: Bool
 
     func handle(_ request: Request, context: Context, next: (Request, Context) async throws -> Response) async throws -> Response {
-        let principal = try await grants.authenticate(bearer: AuthMiddleware.bearer(request))
-        let decision = await rateLimiter.hit("token:\(principal.rateLimitKey)", limit: AuthMiddleware.requestsPerMinute)
+        let explicitAccountId: String? = scoped ? try context.parameters.require("account_id") : nil
+        let (principal, runtime) = try await accounts.authenticate(bearer: AuthMiddleware.bearer(request), accountId: explicitAccountId)
+        let limitKey = principal.isAdmin ? "token:\(runtime.id):admin" : "token:\(principal.rateLimitKey)"
+        let decision = await rateLimiter.hit(limitKey, limit: AuthMiddleware.requestsPerMinute)
         let limitHeaders: [(HTTPField.Name, String)] = [(.rateLimitLimit, String(decision.limit)), (.rateLimitRemaining, String(decision.remaining))]
         guard decision.allowed else {
             var error = APIError.rateLimited(retryAfter: decision.retryAfter)
@@ -71,6 +76,7 @@ struct AuthMiddleware: RouterMiddleware {
         }
         var context = context
         context.principal = principal
+        context.accountRuntime = runtime
         context.rateLimit = (decision.limit, decision.remaining)
         var response = try await next(request, context)
         for (name, value) in limitHeaders { response.headers[name] = value }
@@ -85,7 +91,36 @@ struct AuthMiddleware: RouterMiddleware {
     }
 }
 
-/// `/v1/admin/*`: the principal must be the admin token.
+/// Global authentication middleware for `/v1/accounts` lifecycle routes (which do not always
+/// target a single existing account before running).
+struct GlobalAuthMiddleware: RouterMiddleware {
+    typealias Context = GatewayRequestContext
+
+    let accounts: AccountManager
+    let rateLimiter: RateLimiter
+
+    func handle(_ request: Request, context: Context, next: (Request, Context) async throws -> Response) async throws -> Response {
+        let (principal, owningAccountId) = try await accounts.authenticateAny(bearer: AuthMiddleware.bearer(request))
+        let decision = await rateLimiter.hit("token:\(principal.rateLimitKey)", limit: AuthMiddleware.requestsPerMinute)
+        let limitHeaders: [(HTTPField.Name, String)] = [(.rateLimitLimit, String(decision.limit)), (.rateLimitRemaining, String(decision.remaining))]
+        guard decision.allowed else {
+            var error = APIError.rateLimited(retryAfter: decision.retryAfter)
+            error.headers += limitHeaders.map { ($0.0.rawName, $0.1) }
+            throw error
+        }
+        var context = context
+        context.principal = principal
+        if let owningAccountId {
+            context.accountRuntime = await accounts.runtime(for: owningAccountId)
+        }
+        context.rateLimit = (decision.limit, decision.remaining)
+        var response = try await next(request, context)
+        for (name, value) in limitHeaders { response.headers[name] = value }
+        return response
+    }
+}
+
+/// `/v1/admin/*` and account-mutating routes: the principal must be the admin token.
 struct AdminOnlyMiddleware: RouterMiddleware {
     typealias Context = GatewayRequestContext
 

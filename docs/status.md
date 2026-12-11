@@ -8,6 +8,16 @@ limitations below should inform deployment decisions.
 
 ## What works today
 
+- **Multi-account support**, new: one gateway process can serve multiple isolated Telegram
+  accounts simultaneously (`accounts/<account_id>/`), with automatic zero-loss crash-safe
+  migration from legacy single-account installs (`default`), account lifecycle CRUD
+  (`/v1/accounts`, `tgw accounts`, menu bar switcher and Add Account sheet), account-scoped
+  `/v1/accounts/{account_id}/*` mirrors, duplicate `user_id` protection (`409 duplicate_account`),
+  per-account rate limits/WebSockets, multi-account `GatewayLink` (`hello.accounts`, per-account
+  `subscribe` and `auth_state`), and 100% backwards-compatible legacy `/v1/*` routes
+  ([api.md](api.md#accounts), [link.md](link.md)). Tested with `FakeTDLib` fixtures only;
+  unverified against live Telegram accounts.
+
 - **Search and context**, new: full-text message search across visible/monitored chats or
   within a single chat (`GET /v1/messages/search`, `tgw search`), plus around-message context
   loading on `GET /v1/chats/{chat_id}/messages?around=<id>` with `has_older`/`has_newer` and

@@ -9,31 +9,11 @@ import Logging
 import NIOCore
 
 /// Everything the routes need, built by the daemon (real) or a test (fakes).
-extension Dependencies {
-    /// A cached chat with its read state and position as TDLib reports them now. The store
-    /// holds the state of monitored chats; this also covers granted chats no longer monitored.
-    func live(_ chat: ChatInfo) async -> ChatInfo {
-        var chat = chat
-        if let state = await translator.state(chat.id) { chat.state = state }
-        return chat
-    }
-}
-
 public struct Dependencies: Sendable {
-    public var store: Store
-    public var eventLog: EventLog
-    public var grants: Grants
-    public var accessRequests: AccessRequests
-    public var monitor: Monitor
-    public var translator: Translator
-    public var mediaCache: MediaCache
-    /// Sends messages (`POST /v1/chats/{chat_id}/messages`). It must see every TDLib update
-    /// through `observe` to learn whether a message was sent.
-    public var sender: MessageSender
-    /// Marks messages read (`POST /v1/chats/{chat_id}/read`); the only caller of `viewMessages`.
-    public var reader: MessageReader
-    public var dispatcher: WebhookDispatcher?
-    public var telegram: any TelegramControl
+    public var accounts: AccountManager
+    /// Set only when constructed with the single-account test initializer so legacy test suites
+    /// can access `deps.monitor`, `deps.grants`, `deps.eventLog`, etc. directly.
+    private let legacyRuntime: AccountRuntime?
     /// Re-reads config.json (`POST /v1/admin/reload`); nil where reloading is not available.
     public var reloader: ConfigReloader?
     /// The links to Volgenic (docs/link.md); nil where the gateway runs none.
@@ -46,23 +26,21 @@ public struct Dependencies: Sendable {
     public var version: String
     public var logger: Logger
 
+    /// Multi-account initializer used by `GatewayDaemon` and multi-account tests.
     public init(
-        store: Store, eventLog: EventLog, grants: Grants, accessRequests: AccessRequests, monitor: Monitor,
-        translator: Translator, mediaCache: MediaCache, sender: MessageSender? = nil, uploadDirectory: URL? = nil, dispatcher: WebhookDispatcher?, telegram: any TelegramControl,
-        reloader: ConfigReloader? = nil, links: LinkManager? = nil, rateLimiter: RateLimiter, clock: any GatewayClock, config: Config, shutdown: ShutdownSignal = ShutdownSignal(),
-        startedAt: Date, version: String = "0.1.0", logger: Logger = Logger(label: "server")
+        accounts: AccountManager,
+        reloader: ConfigReloader? = nil,
+        links: LinkManager? = nil,
+        rateLimiter: RateLimiter,
+        clock: any GatewayClock,
+        config: Config,
+        shutdown: ShutdownSignal = ShutdownSignal(),
+        startedAt: Date,
+        version: String = "0.1.0",
+        logger: Logger = Logger(label: "server")
     ) {
-        self.store = store
-        self.eventLog = eventLog
-        self.grants = grants
-        self.accessRequests = accessRequests
-        self.monitor = monitor
-        self.translator = translator
-        self.mediaCache = mediaCache
-        self.sender = sender ?? MessageSender(grants: grants, translator: translator, telegram: telegram, rateLimiter: rateLimiter, clock: clock, uploadDirectory: uploadDirectory)
-        self.reader = MessageReader(grants: grants, translator: translator, telegram: telegram, rateLimiter: rateLimiter)
-        self.dispatcher = dispatcher
-        self.telegram = telegram
+        self.accounts = accounts
+        self.legacyRuntime = nil
         self.reloader = reloader
         self.links = links
         self.rateLimiter = rateLimiter
@@ -73,32 +51,65 @@ public struct Dependencies: Sendable {
         self.version = version
         self.logger = logger
     }
-}
 
-/// Tells open WebSockets the daemon is going away (close code 1001) before the server stops.
-public actor ShutdownSignal {
-    private var subscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
-    public private(set) var triggered = false
-
-    public init() {}
-
-    public func subscribe() -> AsyncStream<Void> {
-        let id = UUID()
-        let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-        if triggered { continuation.yield() }
-        subscribers[id] = continuation
-        continuation.onTermination = { _ in Task { await self.remove(id) } }
-        return stream
+    /// Backwards-compatible single-account initializer used by existing test suites.
+    public init(
+        store: Store, eventLog: EventLog, grants: Grants, accessRequests: AccessRequests, monitor: Monitor,
+        translator: Translator, mediaCache: MediaCache, sender: MessageSender? = nil, uploadDirectory: URL? = nil, dispatcher: WebhookDispatcher?, telegram: any TelegramControl,
+        reloader: ConfigReloader? = nil, links: LinkManager? = nil, rateLimiter: RateLimiter, clock: any GatewayClock, config: Config, shutdown: ShutdownSignal = ShutdownSignal(),
+        startedAt: Date, version: String = "0.1.0", logger: Logger = Logger(label: "server")
+    ) {
+        let resolvedSender = sender ?? MessageSender(
+            grants: grants, translator: translator, telegram: telegram, rateLimiter: rateLimiter,
+            clock: clock, uploadDirectory: uploadDirectory, accountId: Identifiers.defaultAccountId
+        )
+        let resolvedReader = MessageReader(
+            grants: grants, translator: translator, telegram: telegram, rateLimiter: rateLimiter,
+            accountId: Identifiers.defaultAccountId
+        )
+        let runtime = AccountRuntime(
+            id: Identifiers.defaultAccountId,
+            paths: nil,
+            store: store,
+            eventLog: eventLog,
+            grants: grants,
+            accessRequests: accessRequests,
+            monitor: monitor,
+            translator: translator,
+            mediaCache: mediaCache,
+            sender: resolvedSender,
+            reader: resolvedReader,
+            dispatcher: dispatcher,
+            telegram: telegram,
+            host: telegram as? TelegramHost
+        )
+        self.accounts = AccountManager(
+            single: runtime, adminToken: nil, rateLimiter: rateLimiter, config: config, clock: clock, logger: logger
+        )
+        self.legacyRuntime = runtime
+        self.reloader = reloader
+        self.links = links
+        self.rateLimiter = rateLimiter
+        self.clock = clock
+        self.config = config
+        self.shutdown = shutdown
+        self.startedAt = startedAt
+        self.version = version
+        self.logger = logger
     }
 
-    public func trigger() {
-        triggered = true
-        for (_, continuation) in subscribers { continuation.yield() }
-    }
-
-    private func remove(_ id: UUID) {
-        subscribers.removeValue(forKey: id)
-    }
+    // Legacy single-account accessors for existing tests.
+    public var store: Store { legacyRuntime!.store }
+    public var eventLog: EventLog { legacyRuntime!.eventLog }
+    public var grants: Grants { legacyRuntime!.grants }
+    public var accessRequests: AccessRequests { legacyRuntime!.accessRequests }
+    public var monitor: Monitor { legacyRuntime!.monitor }
+    public var translator: Translator { legacyRuntime!.translator }
+    public var mediaCache: MediaCache { legacyRuntime!.mediaCache }
+    public var sender: MessageSender { legacyRuntime!.sender }
+    public var reader: MessageReader { legacyRuntime!.reader }
+    public var dispatcher: WebhookDispatcher? { legacyRuntime?.dispatcher }
+    public var telegram: any TelegramControl { legacyRuntime!.telegram }
 }
 
 /// Per-request state: the authenticated principal, the request id, rate-limit numbers for
@@ -107,6 +118,7 @@ public struct GatewayRequestContext: RequestContext, WebSocketRequestContext {
     public var coreContext: CoreRequestContextStorage
     public let webSocket: WebSocketHandlerReference<Self>
     public var principal: Principal?
+    public var accountRuntime: AccountRuntime?
     public var requestId: String
     public var rateLimit: (limit: Int, remaining: Int)?
     /// True for a request that arrived over a link to Volgenic (`InProcessAPI`).
@@ -133,6 +145,12 @@ public struct GatewayRequestContext: RequestContext, WebSocketRequestContext {
     public func requirePrincipal() throws -> Principal {
         guard let principal else { throw APIError.missingToken }
         return principal
+    }
+
+    /// The resolved account runtime for account-scoped and legacy routes.
+    public func requireAccount() throws -> AccountRuntime {
+        guard let accountRuntime else { throw APIError.noAccount }
+        return accountRuntime
     }
 }
 

@@ -203,6 +203,18 @@ final class AppModel {
     /// How long a start may take before the fallback, and before giving up.
     var startTimeout: Duration = .seconds(8)
 
+    // Accounts (multi-account)
+    private(set) var accounts: [AccountSummary] = []
+    private(set) var primaryAccountId: String?
+    var selectedAccountId: String?
+
+    // Add-account sheet flow
+    var addingAccountId: String?
+    var addAccountAuth: AuthInfo?
+    var addAccountError: String?
+    var addAccountBusy = false
+    var addAccountMode: LoginMode = .qr
+
     // Login
     var auth: AuthInfo?
     var loginError: String?
@@ -292,14 +304,36 @@ final class AppModel {
         if !reachable { return onboardingDone ? .gatewayDown : .connect }
         guard token != nil else { return .keyMissing }
         guard let health else { return .connect }
-        return health.tdlib.authState.isLoggedIn ? .main : .login
+        let anyLoggedIn = accounts.contains { $0.state.isLoggedIn }
+            || (status?.tdlib.authState.isLoggedIn == true)
+            || health.tdlib.authState.isLoggedIn
+        return anyLoggedIn ? .main : .login
     }
 
     /// Setup and sign-in run as a focused flow; every other state has the sidebar.
     var showsSidebar: Bool { screen == .main || screen == .gatewayDown || screen == .keyMissing }
 
-    var authState: AuthState { auth?.authState ?? health?.tdlib.authState ?? .unknown }
-    var isConnected: Bool { health?.tdlib.connectionState == .ready }
+    /// Account ID used for scoped admin calls (`nil` when only legacy single-account data is loaded).
+    var activeAccountId: String? {
+        if let selectedAccountId, accounts.isEmpty || accounts.contains(where: { $0.id == selectedAccountId }) {
+            return selectedAccountId
+        }
+        return primaryAccountId ?? accounts.first?.id
+    }
+
+    var selectedAccount: AccountSummary? {
+        guard let id = activeAccountId else { return accounts.first }
+        return accounts.first { $0.id == id } ?? accounts.first
+    }
+
+    var readyAccountCount: Int {
+        if !accounts.isEmpty { return accounts.filter { $0.state.isLoggedIn }.count }
+        if let count = health?.readyAccountsCount { return count }
+        return (health?.tdlib.authState.isLoggedIn == true) ? 1 : 0
+    }
+
+    var authState: AuthState { auth?.authState ?? status?.tdlib.authState ?? health?.tdlib.authState ?? .unknown }
+    var isConnected: Bool { (status?.tdlib.connectionState ?? health?.tdlib.connectionState) == .ready }
     var pendingRequestCount: Int { requests.count }
     var monitoredCount: Int { monitored?.effectiveChatIds.count ?? status?.monitoredChatCount ?? 0 }
     var chatsByID: [String: Chat] { Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
@@ -479,6 +513,8 @@ final class AppModel {
             reachable = false
             health = nil
             status = nil
+            accounts = []
+            primaryAccountId = nil
             lastError = (error as? APIClientError)?.errorDescription ?? error.localizedDescription
         }
         defer {
@@ -487,21 +523,240 @@ final class AppModel {
             openWindowIfSetupNeeded()
         }
         guard reachable, token != nil, let health else { return }
-        if let auth, auth.authState.isLoggedIn != health.tdlib.authState.isLoggedIn { self.auth = nil }
+        if let list = try? await client.listAccounts() {
+            accounts = list.accounts
+            primaryAccountId = list.primaryAccountId
+            if let current = selectedAccountId, !list.accounts.contains(where: { $0.id == current }) {
+                selectedAccountId = nil
+            }
+            if selectedAccountId == nil {
+                selectedAccountId = list.primaryAccountId ?? list.accounts.first?.id
+            }
+        }
+        let currentAccountId = activeAccountId
         do {
-            status = try await client.adminStatus()
+            status = try await client.adminStatus(accountId: currentAccountId)
             tokenError = nil
         } catch let error as APIClientError where error.apiCode == "invalid_token" || error.apiCode == "missing_token" {
             tokenError = "The gateway no longer accepts the app's access key."
         } catch {
             lastError = error.localizedDescription
         }
-        guard health.tdlib.authState.isLoggedIn else { return }
-        if let list = try? await client.accessRequests() { requests = list }
-        if let list = try? await client.grants() { grants = list }
+        let currentLoggedIn = status?.tdlib.authState.isLoggedIn ?? health.tdlib.authState.isLoggedIn
+        if let auth, auth.authState.isLoggedIn != currentLoggedIn { self.auth = nil }
+        guard currentLoggedIn else {
+            requests = []
+            grants = []
+            return
+        }
+        if let list = try? await client.accessRequests(accountId: currentAccountId) { requests = list }
+        if let list = try? await client.grants(accountId: currentAccountId) { grants = list }
         // An install that already monitors chats or serves apps is past first-run setup.
         if !onboardingDone, let status, status.monitoredChatCount > 0 || status.grantCount > 0 {
             onboardingDone = true
+        }
+    }
+
+    // MARK: Multi-account management
+
+    func selectAccount(_ accountId: String) async {
+        guard selectedAccountId != accountId else { return }
+        selectedAccountId = accountId
+        auth = nil
+        chats = []
+        folders = []
+        monitored = nil
+        draft = MonitoredDraft()
+        requests = []
+        grants = []
+        selectedApp = nil
+        approval = nil
+        chatsError = nil
+        accessError = nil
+        await refresh()
+        if section == .chats, authState.isLoggedIn {
+            await loadChats()
+        }
+    }
+
+    func beginAddAccount(label: String? = nil) async {
+        addAccountBusy = true
+        addAccountError = nil
+        addAccountMode = .qr
+        addAccountAuth = nil
+        defer { addAccountBusy = false }
+        do {
+            let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let created = try await client.createAccount(label: trimmed?.isEmpty == true ? nil : trimmed)
+            addingAccountId = created.account.id
+            await refresh()
+            addAccountAuth = try await client.requestQRLogin(accountId: created.account.id)
+        } catch let error as APIClientError {
+            addAccountError = error.apiError.map(Self.loginMessage(for:)) ?? error.errorDescription
+        } catch {
+            addAccountError = error.localizedDescription
+        }
+    }
+
+    func cancelAddAccount() async {
+        let pendingId = addingAccountId
+        addingAccountId = nil
+        addAccountAuth = nil
+        addAccountError = nil
+        addAccountBusy = false
+        addAccountMode = .qr
+        if let pendingId {
+            // Remove the unfinished slot so abandoned sign-ins don't accumulate.
+            let isReady = accounts.first { $0.id == pendingId }?.state.isLoggedIn ?? false
+            if !isReady {
+                try? await client.deleteAccount(id: pendingId, force: true)
+            }
+            await refresh()
+        }
+    }
+
+    func refreshAddAccountAuth() async {
+        guard let accountId = addingAccountId else { return }
+        do {
+            let info = try await client.auth(accountId: accountId)
+            if addAccountAuth != info { addAccountAuth = info }
+            if let err = info.error {
+                addAccountError = Self.loginMessage(for: err)
+            }
+            if info.authState.isLoggedIn {
+                await finishAddAccount(accountId: accountId)
+            }
+        } catch {
+            addAccountError = error.localizedDescription
+        }
+    }
+
+    func requestAddAccountQR() async {
+        guard let accountId = addingAccountId else { return }
+        await runAddAccountLogin(accountId: accountId) { try await self.client.requestQRLogin(accountId: accountId) }
+    }
+
+    func submitAddAccountPhone(_ phone: String) async {
+        guard let accountId = addingAccountId else { return }
+        await runAddAccountLogin(accountId: accountId) {
+            try await self.client.submitPhoneNumber(phone.trimmingCharacters(in: .whitespaces), accountId: accountId)
+        }
+    }
+
+    func submitAddAccountCode(_ code: String) async {
+        guard let accountId = addingAccountId else { return }
+        await runAddAccountLogin(accountId: accountId) {
+            try await self.client.submitCode(code.trimmingCharacters(in: .whitespaces), accountId: accountId)
+        }
+    }
+
+    func submitAddAccountPassword(_ password: String) async {
+        guard let accountId = addingAccountId else { return }
+        await runAddAccountLogin(accountId: accountId) {
+            try await self.client.submitPassword(password, accountId: accountId)
+        }
+    }
+
+    func submitAddAccountEmail(_ email: String) async {
+        guard let accountId = addingAccountId else { return }
+        await runAddAccountLogin(accountId: accountId) {
+            try await self.client.submitEmailAddress(email.trimmingCharacters(in: .whitespaces), accountId: accountId)
+        }
+    }
+
+    func submitAddAccountEmailCode(_ code: String) async {
+        guard let accountId = addingAccountId else { return }
+        await runAddAccountLogin(accountId: accountId) {
+            try await self.client.submitEmailCode(code.trimmingCharacters(in: .whitespaces), accountId: accountId)
+        }
+    }
+
+    func restartAddAccountLogin(mode: LoginMode) async {
+        addAccountMode = mode
+        await requestAddAccountQR()
+    }
+
+    private func runAddAccountLogin(accountId: String, _ action: () async throws -> AuthInfo) async {
+        addAccountBusy = true
+        addAccountError = nil
+        defer { addAccountBusy = false }
+        do {
+            let info = try await action()
+            addAccountAuth = info
+            if let err = info.error {
+                addAccountError = Self.loginMessage(for: err)
+            }
+            if info.authState.isLoggedIn {
+                await finishAddAccount(accountId: accountId)
+            }
+        } catch let error as APIClientError {
+            if case .api(let apiError, _, let hint) = error {
+                addAccountError = Self.loginMessage(for: apiError)
+                if let hint, !hint.isEmpty, var current = addAccountAuth {
+                    current.passwordHint = hint
+                    addAccountAuth = current
+                }
+            } else {
+                addAccountError = error.errorDescription
+            }
+        } catch {
+            addAccountError = error.localizedDescription
+        }
+    }
+
+    private func finishAddAccount(accountId: String) async {
+        addingAccountId = nil
+        addAccountAuth = nil
+        addAccountError = nil
+        addAccountMode = .qr
+        selectedAccountId = accountId
+        chats = []
+        folders = []
+        monitored = nil
+        draft = MonitoredDraft()
+        requests = []
+        grants = []
+        selectedApp = nil
+        approval = nil
+        await refresh()
+    }
+
+    func setPrimaryAccount(_ accountId: String) async {
+        do {
+            _ = try await client.updateAccount(id: accountId, label: nil, primary: true)
+            await refresh()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func renameAccount(_ accountId: String, label: String?) async {
+        do {
+            _ = try await client.updateAccount(id: accountId, label: label, primary: nil)
+            await refresh()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func removeAccount(_ accountId: String, force: Bool = true) async {
+        do {
+            try await client.deleteAccount(id: accountId, force: force)
+            if selectedAccountId == accountId {
+                selectedAccountId = nil
+                auth = nil
+                chats = []
+                folders = []
+                monitored = nil
+                draft = MonitoredDraft()
+                requests = []
+                grants = []
+                selectedApp = nil
+                approval = nil
+            }
+            await refresh()
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 
@@ -694,10 +949,14 @@ final class AppModel {
 
     func refreshAuth() async {
         do {
-            let info = try await client.auth()
+            let info = try await client.auth(accountId: activeAccountId)
             // Only publish a change: an identical link must not redraw (and flash) the QR.
             if auth != info { auth = info }
-            if info.authState.isLoggedIn, health?.tdlib.authState.isLoggedIn == false {
+            if let err = info.error {
+                loginError = Self.loginMessage(for: err)
+            }
+            let currentLoggedIn = status?.tdlib.authState.isLoggedIn ?? health?.tdlib.authState.isLoggedIn ?? false
+            if info.authState.isLoggedIn, !currentLoggedIn {
                 await refresh()
                 didSignIn()
             }
@@ -707,27 +966,33 @@ final class AppModel {
     }
 
     func requestQR() async {
-        await login { try await self.client.requestQRLogin() }
+        let accountId = activeAccountId
+        await login { try await self.client.requestQRLogin(accountId: accountId) }
     }
 
     func submitPhone(_ phone: String) async {
-        await login { try await self.client.submitPhoneNumber(phone.trimmingCharacters(in: .whitespaces)) }
+        let accountId = activeAccountId
+        await login { try await self.client.submitPhoneNumber(phone.trimmingCharacters(in: .whitespaces), accountId: accountId) }
     }
 
     func submitCode(_ code: String) async {
-        await login { try await self.client.submitCode(code.trimmingCharacters(in: .whitespaces)) }
+        let accountId = activeAccountId
+        await login { try await self.client.submitCode(code.trimmingCharacters(in: .whitespaces), accountId: accountId) }
     }
 
     func submitPassword(_ password: String) async {
-        await login { try await self.client.submitPassword(password) }
+        let accountId = activeAccountId
+        await login { try await self.client.submitPassword(password, accountId: accountId) }
     }
 
     func submitEmail(_ email: String) async {
-        await login { try await self.client.submitEmailAddress(email.trimmingCharacters(in: .whitespaces)) }
+        let accountId = activeAccountId
+        await login { try await self.client.submitEmailAddress(email.trimmingCharacters(in: .whitespaces), accountId: accountId) }
     }
 
     func submitEmailCode(_ code: String) async {
-        await login { try await self.client.submitEmailCode(code.trimmingCharacters(in: .whitespaces)) }
+        let accountId = activeAccountId
+        await login { try await self.client.submitEmailCode(code.trimmingCharacters(in: .whitespaces), accountId: accountId) }
     }
 
     /// Back to the start of sign-in, by QR or by phone.
@@ -761,6 +1026,9 @@ final class AppModel {
 
     /// Telegram's and the gateway's error codes in plain words.
     static func loginMessage(for error: APIError) -> String {
+        if error.code == "duplicate_account" {
+            return "That Telegram account is already connected to this gateway."
+        }
         switch error.reason {
         case "wrong_password": return "That password isn't right."
         case "wrong_code": return "That code isn't right."
@@ -778,18 +1046,21 @@ final class AppModel {
         if !onboardingDone { section = .chats }
     }
 
-    func logout() async {
+    func logout(accountId: String? = nil) async {
         loginBusy = true
         defer { loginBusy = false }
+        let target = accountId ?? activeAccountId
         do {
-            try await client.logout()
-            auth = nil
-            chats = []
-            folders = []
-            monitored = nil
-            draft = MonitoredDraft()
-            selectedApp = nil
-            approval = nil
+            try await client.logout(accountId: target)
+            if accountId == nil || target == activeAccountId {
+                auth = nil
+                chats = []
+                folders = []
+                monitored = nil
+                draft = MonitoredDraft()
+                selectedApp = nil
+                approval = nil
+            }
             await refresh()
         } catch {
             lastError = error.localizedDescription
@@ -802,10 +1073,11 @@ final class AppModel {
         chatsLoading = true
         chatsError = nil
         defer { chatsLoading = false }
+        let accountId = activeAccountId
         do {
-            async let chatList = client.allChats()
-            async let folderList = client.folders()
-            async let monitoredSet = client.monitoredChats()
+            async let chatList = client.allChats(accountId: accountId)
+            async let folderList = client.folders(accountId: accountId)
+            async let monitoredSet = client.monitoredChats(accountId: accountId)
             chats = try await chatList
             folders = try await folderList
             setMonitored(try await monitoredSet)
@@ -866,8 +1138,9 @@ final class AppModel {
         chatsSaving = true
         chatsError = nil
         defer { chatsSaving = false }
+        let accountId = activeAccountId
         do {
-            let saved = try await client.setMonitoredChats(chatIds: draft.chatIds.sorted(), folderIds: draft.folderIds.sorted())
+            let saved = try await client.setMonitoredChats(chatIds: draft.chatIds.sorted(), folderIds: draft.folderIds.sorted(), accountId: accountId)
             draft = MonitoredDraft(saved)
             setMonitored(saved)
             if !saved.effectiveChatIds.isEmpty { onboardingDone = true }
@@ -882,9 +1155,10 @@ final class AppModel {
     // MARK: Apps
 
     func loadAccess() async {
+        let accountId = activeAccountId
         do {
-            async let pending = client.accessRequests()
-            async let granted = client.grants()
+            async let pending = client.accessRequests(accountId: accountId)
+            async let granted = client.grants(accountId: accountId)
             requests = try await pending
             grants = try await granted
             accessError = nil
@@ -954,21 +1228,22 @@ final class AppModel {
         approving = true
         accessError = nil
         defer { approving = false }
+        let accountId = activeAccountId
         do {
             let selection: GrantChatSelection
             if draft.followFolder, let folderId = draft.folderId {
                 selection = .folder(folderId)
             } else {
-                let current = try await client.monitoredChats()
+                let current = try await client.monitoredChats(accountId: accountId)
                 let toMonitor = draft.chatIds.subtracting(current.effectiveChatIds)
                 if !toMonitor.isEmpty {
-                    let saved = try await client.setMonitoredChats(chatIds: Set(current.chatIds).union(toMonitor).sorted(), folderIds: current.folderIds)
+                    let saved = try await client.setMonitoredChats(chatIds: Set(current.chatIds).union(toMonitor).sorted(), folderIds: current.folderIds, accountId: accountId)
                     setMonitored(saved)
                 }
                 selection = .chats(draft.chatIds.sorted())
             }
             let scopes = Permission.sorted(draft.request.scopes.filter { draft.scopes.contains($0) })
-            let grant = try await client.approve(requestId: draft.request.requestId, selection: selection, scopes: scopes)
+            let grant = try await client.approve(requestId: draft.request.requestId, selection: selection, scopes: scopes, accountId: accountId)
             approval = nil
             selectedApp = .grant(grant.id)
             await loadAccess()
@@ -986,7 +1261,7 @@ final class AppModel {
 
     func deny(_ request: AccessRequest) async {
         do {
-            try await client.deny(requestId: request.requestId, reason: nil)
+            try await client.deny(requestId: request.requestId, reason: nil, accountId: activeAccountId)
             if selectedApp == .request(request.requestId) { selectedApp = nil }
             await loadAccess()
         } catch {
@@ -996,7 +1271,7 @@ final class AppModel {
 
     func revoke(_ grant: Grant) async {
         do {
-            try await client.revoke(grantId: grant.id)
+            try await client.revoke(grantId: grant.id, accountId: activeAccountId)
             if selectedApp == .grant(grant.id) { selectedApp = nil }
             await loadAccess()
         } catch {
@@ -1006,7 +1281,7 @@ final class AppModel {
 
     func resumeWebhook(_ grant: Grant) async {
         do {
-            try await client.resumeWebhook(grantId: grant.id)
+            try await client.resumeWebhook(grantId: grant.id, accountId: activeAccountId)
             await loadAccess()
         } catch {
             accessError = error.localizedDescription

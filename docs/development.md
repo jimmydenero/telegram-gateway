@@ -231,23 +231,35 @@ lists the ones that changed under `restart_required`.
 
 ```
 ~/Library/Application Support/TelegramGateway/
-  config.json      see above
-  secrets.json     the admin token, TDLib's database key and the link tokens (mode 0600)
-  gateway.sqlite   the gateway's store: monitored set, chat and folder cache, event log,
-                   per-chat cursors, access requests, grants, webhook deliveries, media index
-  tdlib/           TDLib's directory: td.binlog, db.sqlite (encrypted), files/ (downloads)
-  logs/            daemon.out.log and daemon.err.log when run by `tgw daemon install`
-  uploads/         files being sent, deleted once Telegram answers
-  outbox/          big files an app put here to send by path (docs/api.md "Sending a file by path")
-  daemon.lock      held by the process that owns TDLib
+  config.json              see above
+  secrets.json             the admin token, per-account TDLib database keys (`tdlib-db-key:<id>`),
+                           and the link tokens (mode 0600)
+  accounts.json            registered account slots and `primary_account_id`
+  accounts/
+    <account_id>/          isolated per-account data (`default` for migrated installs, `acc_<12 hex>` for new slots)
+      gateway.sqlite       monitored set, chat/folder cache, event log, cursors, requests, grants, deliveries, media index
+      tdlib/               TDLib's directory: td.binlog, db.sqlite (encrypted), files/ (downloads)
+      uploads/             files being sent, deleted once Telegram answers
+      outbox/              big files an app put here to send by path
+  logs/                    daemon.out.log and daemon.err.log when run by `tgw daemon install`
+  daemon.lock              held by the process that owns TDLib
 ```
 
-Only one process may open `tdlib/`. The gateway holds `daemon.lock` while it runs, and so
-does any `tgw` command that opens TDLib directly; whoever finds the lock held refuses to
-start and names the holder. The lock is released when the process exits, however it exits.
+On first start after upgrading from a single-account layout, `AccountMigrator` automatically
+migrates legacy root `tdlib/`, `gateway.sqlite` (including `-wal`/`-shm`), and `uploads/` into
+`accounts/default/`, copies `tdlib-db-key` to `tdlib-db-key:default` (leaving the legacy key
+intact), rewrites cached media paths, and writes `accounts.json` atomically. No re-login is
+required.
 
-To start over, stop the gateway and delete the directory. To log the account out but keep
-everything else, use the menu bar app or `POST /v1/admin/auth/logout`.
+Only one process may open the data directory's TDLib stores. The gateway holds `daemon.lock`
+while it runs, and so does any `tgw` command that opens TDLib directly; whoever finds the lock
+held refuses to start and names the holder. The lock is released when the process exits,
+however it exits.
+
+To start over, stop the gateway and delete the directory. To log one account out but keep
+everything else, use the menu bar app, `tgw logout --account <id>`, or
+`POST /v1/accounts/<id>/admin/auth/logout`. To permanently remove an account slot and its local
+data, use `tgw accounts remove <id>` or `DELETE /v1/accounts/<id>`.
 
 ## Secrets
 
@@ -255,8 +267,8 @@ The gateway has these secrets:
 
 | Key | What it is | Created |
 |---|---|---|
-| `admin-token` | The token (`tgw_…`) that may call `/v1/admin/*`. `tgw` and the menu bar app send it. | By the gateway on first run. |
-| `tdlib-db-key` | 32 random bytes with which TDLib encrypts `db.sqlite`. Without it the local database is unreadable and you log in again. | When TDLib is first opened. |
+| `admin-token` | The token (`tgw_…`) that may call `/v1/admin/*` and `/v1/accounts*`. `tgw` and the menu bar app send it. | By the gateway on first run. |
+| `tdlib-db-key:<account_id>` | 32 random bytes with which TDLib encrypts that account's `db.sqlite`. Without it the local database is unreadable and you log in again. Legacy `tdlib-db-key` is preserved on migration. | When that account's TDLib store is first opened (or copied from `tdlib-db-key` for `default`). |
 | `link-token:<base_url>` | The token (`vgl_…`) of the link to that Volgenic server, one per link ([link.md](link.md)). | By `tgw link add`; deleted by `tgw link remove`. |
 
 They are kept in a secret store chosen by `secrets` in `config.json`:
@@ -292,8 +304,20 @@ afterwards.
 ## tgw command reference
 
 Most commands talk to the running gateway over the API with the admin token and never touch
-TDLib. Each accepts `--json` to print the gateway's reply instead of a table. `tgw --help`
-and `tgw <command> --help` list every option.
+TDLib. Each accepts `--json` to print the gateway's reply instead of a table, and account-scoped
+commands accept `--account <id>` (or the `TGW_ACCOUNT` environment variable) to target a
+specific Telegram account instead of the primary account. `tgw --help` and `tgw <command> --help`
+list every option.
+
+### `tgw accounts`
+
+```
+$ tgw accounts list
+$ tgw accounts add --label "Work"      # creates slot and drives interactive QR or --phone login
+$ tgw accounts primary acc_a1b2c3d4e5f6
+$ tgw accounts label acc_a1b2c3d4e5f6 "Sales"
+$ tgw accounts remove acc_a1b2c3d4e5f6 --force
+```
 
 ### `tgw health`
 

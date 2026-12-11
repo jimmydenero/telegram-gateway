@@ -13,6 +13,7 @@ public actor FakeTDLib: TDLibRequesting {
 
     public private(set) var requests: [JSONBox] = []
     private var users: [Int64: JSONBox] = [:]
+    private var me: JSONBox?
     private var chats: [Int64: JSONBox] = [:]
     private var supergroups: [Int64: JSONBox] = [:]
     private var basicGroups: [Int64: JSONBox] = [:]
@@ -31,6 +32,22 @@ public actor FakeTDLib: TDLibRequesting {
 
     public func add(user: JSONBox) {
         if let id = user.object.int64("id") { users[id] = user }
+    }
+
+    /// Configures what `"getMe"` returns on this fake TDLib instance.
+    public func setMe(userId: Int64, displayName: String, username: String? = nil, phone: String = "") {
+        let parts = displayName.split(separator: " ", maxSplits: 1).map(String.init)
+        var obj: JSONObject = [
+            "@type": "user",
+            "id": userId,
+            "first_name": parts.first ?? displayName,
+            "last_name": parts.count > 1 ? parts[1] : "",
+            "phone_number": phone,
+        ]
+        if let username {
+            obj["usernames"] = ["@type": "usernames", "editable_username": username, "active_usernames": [username]] as JSONObject
+        }
+        me = JSONBox(obj)
     }
 
     public func add(chat: JSONBox) {
@@ -85,6 +102,11 @@ public actor FakeTDLib: TDLibRequesting {
         let type = r.type ?? ""
         if let handler = handlers[type] { return JSONBox(try handler(r)) }
         switch type {
+        case "getMe":
+            guard let me else { throw TDLibError(code: 401, message: "Unauthorized") }
+            return me
+        case "requestQrCodeAuthentication", "logOut":
+            return JSONBox(["@type": "ok"])
         case "getUser":
             guard let id = r.int64("user_id"), let user = users[id] else { throw TDLibError(code: 400, message: "USER_ID_INVALID") }
             return user

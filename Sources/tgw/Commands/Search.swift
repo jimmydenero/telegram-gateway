@@ -22,6 +22,7 @@ struct Search: AsyncParsableCommand {
     @Option(parsing: .unconditional, help: "Opaque cursor from a previous search reply.")
     var cursor: String?
 
+    @OptionGroup var account: AccountOptions
     @OptionGroup var output: OutputOptions
 
     func validate() throws {
@@ -50,7 +51,8 @@ struct Search: AsyncParsableCommand {
 
     func run() async throws {
         let client = try Admin.client()
-        let reply = try await client.searchMessages(query: query, chatId: chat, limit: limit, cursor: cursor)
+        let accountId = try await Admin.resolveAccountId(account.account, client: client)
+        let reply = try await client.searchMessages(query: query, chatId: chat, limit: limit, cursor: cursor, accountId: accountId)
         let json = try Admin.check(reply)
         if output.json { print(json.pretty()); return }
         let messages = json["messages"]?.arrayValue ?? []

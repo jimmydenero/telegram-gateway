@@ -28,21 +28,23 @@ public struct GatewayClient: Sendable {
     public func get(_ path: String) async throws -> Reply { try await send("GET", path, body: nil) }
     public func post(_ path: String, _ body: JSONValue? = nil) async throws -> Reply { try await send("POST", path, body: body) }
     public func put(_ path: String, _ body: JSONValue) async throws -> Reply { try await send("PUT", path, body: body) }
+    public func patch(_ path: String, _ body: JSONValue) async throws -> Reply { try await send("PATCH", path, body: body) }
     public func delete(_ path: String) async throws -> Reply { try await send("DELETE", path, body: nil) }
 
-    /// Builds the percent-encoded path for `GET /v1/messages/search`.
-    public static func searchPath(query: String, chatId: String? = nil, limit: Int = 25, cursor: String? = nil) -> String {
+    /// Builds the percent-encoded path for `GET /v1/messages/search` (or `/v1/accounts/<id>/messages/search`).
+    public static func searchPath(query: String, chatId: String? = nil, limit: Int = 25, cursor: String? = nil, accountId: String? = nil) -> String {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&=+?#")
         func enc(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value }
         var pairs = ["q=\(enc(query))", "limit=\(min(max(limit, 1), 100))"]
         if let chatId, !chatId.isEmpty { pairs.append("chat_id=\(enc(chatId))") }
         if let cursor, !cursor.isEmpty { pairs.append("cursor=\(enc(cursor))") }
-        return "/v1/messages/search?" + pairs.joined(separator: "&")
+        let prefix = accountId.map { "/v1/accounts/\($0)" } ?? "/v1"
+        return "\(prefix)/messages/search?" + pairs.joined(separator: "&")
     }
 
-    public func searchMessages(query: String, chatId: String? = nil, limit: Int = 25, cursor: String? = nil) async throws -> Reply {
-        try await get(Self.searchPath(query: query, chatId: chatId, limit: limit, cursor: cursor))
+    public func searchMessages(query: String, chatId: String? = nil, limit: Int = 25, cursor: String? = nil, accountId: String? = nil) async throws -> Reply {
+        try await get(Self.searchPath(query: query, chatId: chatId, limit: limit, cursor: cursor, accountId: accountId))
     }
 
     public func send(_ method: String, _ path: String, body: JSONValue?) async throws -> Reply {
