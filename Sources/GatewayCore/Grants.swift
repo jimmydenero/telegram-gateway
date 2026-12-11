@@ -29,12 +29,14 @@ public enum Principal: Sendable, Equatable {
 public actor Grants {
     private let store: Store
     private let clock: any GatewayClock
+    private let accountId: String?
     private var adminTokenHash: String
     private var revocationSubscribers: [UUID: AsyncStream<String>.Continuation] = [:]
 
-    public init(store: Store, adminToken: String, clock: any GatewayClock = SystemClock()) {
+    public init(store: Store, adminToken: String, clock: any GatewayClock = SystemClock(), accountId: String? = nil) {
         self.store = store
         self.clock = clock
+        self.accountId = accountId
         self.adminTokenHash = Identifiers.hash(adminToken)
     }
 
@@ -44,6 +46,11 @@ public actor Grants {
     }
 
     // MARK: Authentication
+
+    /// Checks whether this account's store owns a grant with the given token hash (even if revoked).
+    public func ownsGrant(tokenHash: String) async throws -> Bool {
+        try await store.grant(tokenHash: tokenHash) != nil
+    }
 
     /// Resolves a bearer token. Throws the documented 401s.
     public func authenticate(bearer token: String?) async throws -> Principal {
@@ -129,13 +136,13 @@ public actor Grants {
         if let webhook = grant.webhook {
             pending = try await store.eventCount(since: webhook.cursorSeq, types: Grants.visibleEventTypes(scopes: grant.scopes), chatIds: Set(effective))
         }
-        return grant.json(effectiveChatIds: effective, folderTitle: folderTitle, pendingWebhookEvents: pending)
+        return grant.json(effectiveChatIds: effective, folderTitle: folderTitle, pendingWebhookEvents: pending, accountId: accountId)
     }
 
     /// The synthetic grant an admin token sees at `GET /v1/me`.
     public func adminGrantJSON() async throws -> JSONValue {
         let monitored = try await store.effectiveMonitoredChatIds().sorted()
-        return [
+        var object: JSONObjectValue = [
             "id": "grant_admin",
             "app": ["name": "Admin", "description": "The admin token: every scope over every monitored chat."],
             "scopes": .array(Scope.allCases.map { .string($0.rawValue) }),
@@ -146,6 +153,8 @@ public actor Grants {
             "last_seen_at": .null,
             "revoked_at": .null,
         ]
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 
     // MARK: Lifecycle

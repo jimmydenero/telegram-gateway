@@ -27,7 +27,13 @@ struct EventStream {
         group.ws("/events/stream", shouldUpgrade: { request, context in
             try await shouldUpgrade(request, context)
         }, onUpgrade: { inbound, outbound, context in
-            try await run(inbound: inbound, outbound: outbound, context: context)
+            try await run(inbound: inbound, outbound: outbound, context: context, scopedAccountId: nil)
+        })
+        group.ws("/accounts/:account_id/events/stream", shouldUpgrade: { request, context in
+            try await shouldUpgrade(request, context)
+        }, onUpgrade: { inbound, outbound, context in
+            let accountId = context.requestContext.parameters.get("account_id")
+            try await run(inbound: inbound, outbound: outbound, context: context, scopedAccountId: accountId)
         })
     }
 
@@ -41,15 +47,18 @@ struct EventStream {
         return .upgrade([:])
     }
 
-    func run(inbound: WebSocketInboundStream, outbound: WebSocketOutboundWriter, context: WebSocketRouterContext<GatewayRequestContext>) async throws {
+    func run(inbound: WebSocketInboundStream, outbound: WebSocketOutboundWriter, context: WebSocketRouterContext<GatewayRequestContext>, scopedAccountId: String?) async throws {
         let principal: Principal
+        let account: AccountRuntime
         do {
-            principal = try await deps.grants.authenticate(bearer: AuthMiddleware.bearer(context.request))
+            (principal, account) = try await deps.accounts.authenticate(bearer: AuthMiddleware.bearer(context.request), accountId: scopedAccountId)
         } catch let error as APIError {
-            try await writeErrorAndClose(outbound, error, code: 4401)
+            let closeCode: UInt16 = error.status == 404 ? 4404 : 4401
+            try await writeErrorAndClose(outbound, error, code: closeCode)
             return
         }
-        let budget = await deps.rateLimiter.hit("token:\(principal.rateLimitKey)", limit: AuthMiddleware.requestsPerMinute)
+        let budgetKey = principal.isAdmin ? "token:\(account.id):admin" : "token:\(principal.rateLimitKey)"
+        let budget = await deps.rateLimiter.hit(budgetKey, limit: AuthMiddleware.requestsPerMinute)
         guard budget.allowed else {
             try await writeErrorAndClose(outbound, APIError.rateLimited(retryAfter: budget.retryAfter), code: 4429)
             return
@@ -57,7 +66,7 @@ struct EventStream {
         let query = Query(context.request)
         let filter: EventFilter
         do {
-            filter = try await EventFilter(deps: deps, principal: principal, types: try query.eventTypes(), chatIds: try query.chatIds())
+            filter = try await EventFilter(account: account, principal: principal, types: try query.eventTypes(), chatIds: try query.chatIds())
             _ = try query.int64("since")
         } catch let error as APIError {
             try await writeErrorAndClose(outbound, error, code: 4400)
@@ -67,7 +76,7 @@ struct EventStream {
             try await outbound.close(.unknown(4403), reason: "grant lacks messages:read and chats:read")
             return
         }
-        let slotKey = "ws:\(principal.rateLimitKey)"
+        let slotKey = "ws:\(account.id):\(principal.rateLimitKey)"
         guard await deps.rateLimiter.acquire(slotKey, max: EventStream.maxConnectionsPerToken) else {
             try await outbound.close(.unknown(4409), reason: "too many connections for this token")
             return
@@ -82,13 +91,13 @@ struct EventStream {
             while true {
                 let page: EventLog.Page
                 do {
-                    page = try await deps.eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds)
+                    page = try await account.eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds)
                 } catch EventLog.PageError.historyPruned(let oldest) {
                     try await writer.send(EventStream.errorFrame(APIError.historyPruned(oldestSeq: oldest)))
                     try await outbound.close(.unknown(4410), reason: "history_pruned")
                     return
                 }
-                for event in page.events { try await writer.send(EventStream.eventFrame(event)) }
+                for event in page.events { try await writer.send(EventStream.eventFrame(event, accountId: account.id)) }
                 cursor = max(page.nextSince, cursor)
                 if !page.hasMore {
                     cursor = max(cursor, page.headSeq)
@@ -97,16 +106,18 @@ struct EventStream {
                 }
             }
         } else {
-            cursor = try await deps.eventLog.headSeq()
+            cursor = try await account.eventLog.headSeq()
             try await writer.send(["type": "caught_up", "seq": .number(Double(cursor))])
         }
 
-        let heads = await deps.eventLog.subscribe()
-        let revocations = await deps.grants.revocations()
-        let shutdown = await deps.shutdown.subscribe()
+        let heads = await account.eventLog.subscribe()
+        let revocations = await account.grants.revocations()
+        let globalShutdown = await deps.shutdown.subscribe()
+        let accountShutdown = await account.shutdownSignal.subscribe()
         let grantId = principal.grant?.id
         let clock = deps.clock
-        let eventLog = deps.eventLog
+        let eventLog = account.eventLog
+        let accountId = account.id
         let liveCursor = cursor
 
         enum Signal { case head, closedByClient, revoked, shutdown, heartbeat, slow }
@@ -120,7 +131,7 @@ struct EventStream {
                             let head = try await eventLog.headSeq()
                             if head - cursor > EventStream.slowConsumerLag { return .slow }
                             let page = try await eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds)
-                            for event in page.events { try await writer.send(EventStream.eventFrame(event)) }
+                            for event in page.events { try await writer.send(EventStream.eventFrame(event, accountId: accountId)) }
                             cursor = max(cursor, page.hasMore ? page.nextSince : page.headSeq)
                             if !page.hasMore { break }
                         }
@@ -154,7 +165,11 @@ struct EventStream {
                 return .closedByClient
             }
             group.addTask {
-                for await _ in shutdown { return .shutdown }
+                for await _ in globalShutdown { return .shutdown }
+                return .closedByClient
+            }
+            group.addTask {
+                for await _ in accountShutdown { return .shutdown }
                 return .closedByClient
             }
             let first = await group.next() ?? .closedByClient
@@ -177,8 +192,8 @@ struct EventStream {
         try await outbound.close(.unknown(code), reason: error.code)
     }
 
-    static func eventFrame(_ event: Event) -> JSONValue {
-        ["type": "event", "event": event.json()]
+    static func eventFrame(_ event: Event, accountId: String? = nil) -> JSONValue {
+        ["type": "event", "event": event.json(accountId: accountId)]
     }
 
     static func errorFrame(_ error: APIError) -> JSONValue {

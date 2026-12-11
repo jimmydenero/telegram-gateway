@@ -11,13 +11,37 @@ struct PublicRoutes {
 
     func register(on group: RouterGroup<GatewayRequestContext>) {
         group.get("/health") { _, _ in try await health() }
-        group.post("/access-requests") { request, context in try await createAccessRequest(request, context) }
-        group.get("/access-requests/:id") { _, context in try await pollAccessRequest(context) }
+        group.post("/access-requests") { request, context in try await createAccessRequest(request, context, scopedAccountId: nil) }
+        group.get("/access-requests/:id") { _, context in try await pollAccessRequest(context, scopedAccountId: nil) }
+        group.post("/accounts/:account_id/access-requests") { request, context in
+            let accountId = try context.parameters.require("account_id")
+            return try await createAccessRequest(request, context, scopedAccountId: accountId)
+        }
+        group.get("/accounts/:account_id/access-requests/:id") { _, context in
+            let accountId = try context.parameters.require("account_id")
+            return try await pollAccessRequest(context, scopedAccountId: accountId)
+        }
     }
 
     func health() async throws -> Response {
-        let authState = await deps.telegram.authStateName()
-        let connection = await deps.telegram.connectionState()
+        let all = await deps.accounts.allRuntimes()
+        var readyCount = 0
+        for rt in all {
+            if await rt.telegram.authStateName() == "ready" { readyCount += 1 }
+        }
+        let primary = await deps.accounts.primaryRuntime()
+        let authState: String
+        let connection: ConnectionState
+        let headSeq: Int64
+        if let primary {
+            authState = await primary.telegram.authStateName()
+            connection = await primary.telegram.connectionState()
+            headSeq = try await primary.eventLog.headSeq()
+        } else {
+            authState = "unknown"
+            connection = .waitingForNetwork
+            headSeq = 0
+        }
         let ok = authState == "ready" && connection == .ready
         return json([
             "status": ok ? "ok" : "degraded",
@@ -25,14 +49,33 @@ struct PublicRoutes {
             "started_at": .date(deps.startedAt),
             "time": .date(deps.clock.now),
             "tdlib": ["auth_state": .string(authState), "connection_state": .string(connection.rawValue)],
-            "head_seq": .number(Double(try await deps.eventLog.headSeq())),
+            "head_seq": .number(Double(headSeq)),
+            "accounts_count": .number(Double(all.count)),
+            "ready_accounts_count": .number(Double(readyCount)),
         ])
     }
 
-    func createAccessRequest(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+    func createAccessRequest(_ request: Request, _ context: GatewayRequestContext, scopedAccountId: String?) async throws -> Response {
         let decision = await deps.rateLimiter.hit("access-requests:post", limit: 10)
         guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
         let body = try await jsonBody(request, context)
+
+        let account: AccountRuntime
+        let targetAccountId: String?
+        if let scopedAccountId {
+            targetAccountId = scopedAccountId
+        } else {
+            targetAccountId = try body.optionalString("account_id")
+        }
+        if let targetAccountId {
+            guard let found = await deps.accounts.runtime(for: targetAccountId) else {
+                throw APIError.accountNotFound(targetAccountId)
+            }
+            account = found
+        } else {
+            account = try await deps.accounts.primaryOrCreateDefault()
+        }
+
         var requestedChats: [Int64]?
         if let raw = body["requested_chats"], raw != .null, raw != "any" {
             guard raw.arrayValue != nil else { throw APIError.invalidRequest("requested_chats", "must be an array of chat ids or \"any\"") }
@@ -50,26 +93,36 @@ struct PublicRoutes {
             requestedChats: requestedChats,
             webhookUrl: webhookUrl
         )
-        let created = try await deps.accessRequests.create(submission)
+        let created = try await account.accessRequests.create(submission)
+        let pollPath = scopedAccountId != nil
+            ? "/v1/accounts/\(account.id)/access-requests/\(created.id)"
+            : "/v1/access-requests/\(created.id)"
         return json([
             "request_id": .string(created.id),
-            "poll_url": .string("http://127.0.0.1:\(deps.config.port)/v1/access-requests/\(created.id)"),
+            "account_id": .string(account.id),
+            "poll_url": .string("http://127.0.0.1:\(deps.config.port)\(pollPath)"),
             "status": "pending",
             "expires_at": .date(created.expiresAt),
         ], status: .created)
     }
 
-    func pollAccessRequest(_ context: GatewayRequestContext) async throws -> Response {
+    func pollAccessRequest(_ context: GatewayRequestContext, scopedAccountId: String?) async throws -> Response {
         let id = try context.parameters.require("id")
         let decision = await deps.rateLimiter.throttle("access-request:\(id)", interval: 2)
         guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
-        guard let request = try await deps.accessRequests.get(id) else { throw APIError.notFound }
-        return json(try await deps.accessRequests.pollJSON(request))
+        if let scopedAccountId {
+            guard let account = await deps.accounts.runtime(for: scopedAccountId) else { throw APIError.accountNotFound(scopedAccountId) }
+            guard let request = try await account.accessRequests.get(id) else { throw APIError.notFound }
+            return json(try await account.accessRequests.pollJSON(request))
+        }
+        guard let (account, request) = try await deps.accounts.findAccessRequest(id) else { throw APIError.notFound }
+        return json(try await account.accessRequests.pollJSON(request))
     }
 }
 
 /// Routes for app tokens (the admin token works too): own grant, webhook settings, chats,
-/// events, history, sending, media.
+/// events, history, sending, media. Registered under both `/v1/accounts/:account_id/*` and
+/// legacy `/v1/*`.
 struct AppRoutes {
     let deps: Dependencies
 
@@ -101,11 +154,12 @@ struct AppRoutes {
     // MARK: Grant
 
     func me(_ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         switch try context.requirePrincipal() {
-        case .admin: return json(["grant": try await deps.grants.adminGrantJSON()])
+        case .admin: return json(["grant": try await account.grants.adminGrantJSON()])
         case .app(let grant):
-            let fresh = try await deps.grants.grant(grant.id) ?? grant
-            return json(["grant": try await deps.grants.json(fresh)])
+            let fresh = try await account.grants.grant(grant.id) ?? grant
+            return json(["grant": try await account.grants.json(fresh)])
         }
     }
 
@@ -116,63 +170,69 @@ struct AppRoutes {
     }
 
     func getWebhook(_ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let grant = try appGrant(context)
-        let fresh = try await deps.grants.grant(grant.id) ?? grant
+        let fresh = try await account.grants.grant(grant.id) ?? grant
         guard fresh.webhook != nil else {
             var error = APIError.webhookNotConfigured
             error.status = 404
             throw error
         }
-        let full = try await deps.grants.json(fresh)
+        let full = try await account.grants.json(fresh)
         return json(full["webhook"] ?? .null)
     }
 
     func putWebhook(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let grant = try appGrant(context)
         let body = try await jsonBody(request, context)
         let url = try body.requiredString("url")
         try AccessRequests.validateWebhookUrl(url)
-        let (webhook, secret) = try await deps.grants.setWebhook(grantId: grant.id, url: url)
-        await deps.dispatcher?.wake(grantId: grant.id)
+        let (webhook, secret) = try await account.grants.setWebhook(grantId: grant.id, url: url)
+        await account.dispatcher?.wake(grantId: grant.id)
         return json(Grants.webhookSettingsJSON(webhook, secret: secret))
     }
 
     func deleteWebhook(_ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let grant = try appGrant(context)
-        try await deps.grants.deleteWebhook(grantId: grant.id)
-        await deps.dispatcher?.stop(grantId: grant.id)
+        try await account.grants.deleteWebhook(grantId: grant.id)
+        await account.dispatcher?.stop(grantId: grant.id)
         return noContent()
     }
 
     func resumeWebhook(_ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let grant = try appGrant(context)
-        let webhook = try await deps.grants.resumeWebhook(grantId: grant.id)
-        await deps.dispatcher?.wake(grantId: grant.id)
+        let webhook = try await account.grants.resumeWebhook(grantId: grant.id)
+        await account.dispatcher?.wake(grantId: grant.id)
         return json(Grants.webhookSettingsJSON(webhook, secret: nil))
     }
 
     // MARK: Chats
 
     func chats(_ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.chatsRead, principal)
+        try await account.grants.require(.chatsRead, principal)
         var items: [JSONValue] = []
-        for (chat, isMonitored) in try await deps.grants.chats(for: principal) {
-            items.append(await deps.live(chat).json(isMonitored: isMonitored))
+        for (chat, isMonitored) in try await account.grants.chats(for: principal) {
+            items.append(await account.live(chat).json(isMonitored: isMonitored))
         }
         return json(["chats": .array(items)])
     }
 
     func chat(_ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.chatsRead, principal)
+        try await account.grants.require(.chatsRead, principal)
         let chatId = try parseChatId(try context.parameters.require("chat_id"), field: "chat_id")
         if let grant = principal.grant {
-            guard try await deps.grants.grantedChatIds(grant).contains(chatId) else { throw APIError.chatNotGranted }
+            guard try await account.grants.grantedChatIds(grant).contains(chatId) else { throw APIError.chatNotGranted }
         }
-        guard let chat = try await deps.store.chat(chatId) else { throw APIError.chatNotGranted }
-        let monitored = try await deps.store.effectiveMonitoredChatIds().contains(chatId)
-        return json(["chat": await deps.live(chat).json(isMonitored: monitored)])
+        guard let chat = try await account.store.chat(chatId) else { throw APIError.chatNotGranted }
+        let monitored = try await account.store.effectiveMonitoredChatIds().contains(chatId)
+        return json(["chat": await account.live(chat).json(isMonitored: monitored)])
     }
 
     // MARK: History & Search
@@ -180,10 +240,11 @@ struct AppRoutes {
     static let searchPerMinute = 30
 
     func history(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.historyRead, principal)
+        try await account.grants.require(.historyRead, principal)
         let chatId = try parseChatId(try context.parameters.require("chat_id"), field: "chat_id")
-        try await deps.grants.requireChat(chatId, principal)
+        try await account.grants.requireChat(chatId, principal)
         let query = Query(request)
         let rawBefore = query.string("before")
         let rawAround = query.string("around")
@@ -196,18 +257,18 @@ struct AppRoutes {
                 throw APIError.invalidRequest("around", "must be a positive message id")
             }
             let limit = try query.clampedInt("limit", default: 50, range: 1...100)
-            let decision = await deps.rateLimiter.hit("history:\(principal.rateLimitKey)", limit: 60)
+            let decision = await deps.rateLimiter.hit("history:\(account.id):\(principal.rateLimitKey)", limit: 60)
             guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
-            _ = try await deps.telegram.requireLive()
+            _ = try await account.telegram.requireLive()
             let page: HistoryAroundPage
             do {
-                page = try await deps.translator.historyAround(chatId: chatId, aroundPublicId: around, limit: limit)
+                page = try await account.translator.historyAround(chatId: chatId, aroundPublicId: around, limit: limit)
             } catch let error as TDLibError {
                 if let limited = APIError.floodWait(code: error.code, message: error.message) { throw limited }
                 throw error
             }
             for tm in page.messages {
-                for record in tm.media { try await deps.store.recordMedia(record, chatId: chatId) }
+                for record in tm.media { try await account.store.recordMedia(record, chatId: chatId) }
             }
             return json([
                 "messages": .array(page.messages.map { $0.message.json }),
@@ -220,18 +281,18 @@ struct AppRoutes {
 
         let limit = try query.int("limit", default: 50, range: 1...100)
         let before = try query.int64("before") ?? 0
-        let decision = await deps.rateLimiter.hit("history:\(principal.rateLimitKey)", limit: 60)
+        let decision = await deps.rateLimiter.hit("history:\(account.id):\(principal.rateLimitKey)", limit: 60)
         guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
-        _ = try await deps.telegram.requireLive()
+        _ = try await account.telegram.requireLive()
         let page: [TranslatedMessage]
         do {
-            page = try await deps.translator.history(chatId: chatId, fromInternalId: MessageId.toInternal(before), offset: 0, limit: limit)
+            page = try await account.translator.history(chatId: chatId, fromInternalId: MessageId.toInternal(before), offset: 0, limit: limit)
         } catch let error as TDLibError {
             if let limited = APIError.floodWait(code: error.code, message: error.message) { throw limited }
             throw error
         }
         for tm in page {
-            for record in tm.media { try await deps.store.recordMedia(record, chatId: chatId) }
+            for record in tm.media { try await account.store.recordMedia(record, chatId: chatId) }
         }
         return json([
             "messages": .array(page.map { $0.message.json }),
@@ -241,15 +302,16 @@ struct AppRoutes {
     }
 
     func searchMessages(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.historyRead, principal)
+        try await account.grants.require(.historyRead, principal)
         let query = Query(request)
         let q = (query.string("q") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { throw APIError.invalidRequest("q", "must be a non-empty search query") }
         let chatId: Int64?
         if let rawChatId = query.string("chat_id") {
             let parsed = try parseChatId(rawChatId, field: "chat_id")
-            try await deps.grants.requireChat(parsed, principal)
+            try await account.grants.requireChat(parsed, principal)
             chatId = parsed
         } else {
             chatId = nil
@@ -265,22 +327,22 @@ struct AppRoutes {
         } else {
             fromInternalId = 0
         }
-        let decision = await deps.rateLimiter.hit("search:\(principal.rateLimitKey)", limit: Self.searchPerMinute)
+        let decision = await deps.rateLimiter.hit("search:\(account.id):\(principal.rateLimitKey)", limit: Self.searchPerMinute)
         guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
-        _ = try await deps.telegram.requireLive()
+        _ = try await account.telegram.requireLive()
 
         let page: SearchPage
         do {
             if let chatId {
-                page = try await deps.translator.searchChatMessages(chatId: chatId, query: q, fromInternalId: fromInternalId, limit: limit)
+                page = try await account.translator.searchChatMessages(chatId: chatId, query: q, fromInternalId: fromInternalId, limit: limit)
             } else {
                 let allowedChats: Set<Int64>
-                if let visible = try await deps.grants.visibleChatIds(principal) {
+                if let visible = try await account.grants.visibleChatIds(principal) {
                     allowedChats = visible
                 } else {
-                    allowedChats = try await deps.store.effectiveMonitoredChatIds()
+                    allowedChats = try await account.store.effectiveMonitoredChatIds()
                 }
-                page = try await deps.translator.searchMessages(query: q, offset: cursor ?? "", limit: limit, allowedChatIds: allowedChats)
+                page = try await account.translator.searchMessages(query: q, offset: cursor ?? "", limit: limit, allowedChatIds: allowedChats)
             }
         } catch let error as TDLibError {
             if let limited = APIError.floodWait(code: error.code, message: error.message) { throw limited }
@@ -290,12 +352,12 @@ struct AppRoutes {
         var items: [JSONValue] = []
         items.reserveCapacity(page.messages.count)
         for tm in page.messages {
-            for record in tm.media { try await deps.store.recordMedia(record, chatId: tm.message.chatId) }
+            for record in tm.media { try await account.store.recordMedia(record, chatId: tm.message.chatId) }
             var object = tm.message.json.objectValue ?? [:]
             let title: String?
             if !tm.chat.title.isEmpty {
                 title = tm.chat.title
-            } else if let cached = try await deps.store.chat(tm.message.chatId)?.title, !cached.isEmpty {
+            } else if let cached = try await account.store.chat(tm.message.chatId)?.title, !cached.isEmpty {
                 title = cached
             } else {
                 title = nil
@@ -314,30 +376,32 @@ struct AppRoutes {
     // MARK: Sending
 
     func sendMessage(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.messagesSend, principal)
+        try await account.grants.require(.messagesSend, principal)
         let chatId = try parseChatId(try context.parameters.require("chat_id"), field: "chat_id")
         let body = try await jsonBody(request, context, limit: ActionInput.maxUploadBodyBytes)
-        let message = try await deps.sender.send(body, to: chatId, as: principal)
+        let message = try await account.sender.send(body, to: chatId, as: principal)
         return json(["message": message.json], status: .created)
     }
 
     // MARK: Events
 
     func events(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
         let query = Query(request)
         let since = try query.int64("since") ?? 0
         let limit = try query.int("limit", default: 100, range: 1...1000)
-        let filter = try await EventFilter(deps: deps, principal: principal, types: try query.eventTypes(), chatIds: try query.chatIds())
+        let filter = try await EventFilter(account: account, principal: principal, types: try query.eventTypes(), chatIds: try query.chatIds())
         let page: EventLog.Page
         do {
-            page = try await deps.eventLog.page(since: since, limit: limit, types: filter.types, chatIds: filter.chatIds)
+            page = try await account.eventLog.page(since: since, limit: limit, types: filter.types, chatIds: filter.chatIds)
         } catch EventLog.PageError.historyPruned(let oldest) {
             throw APIError.historyPruned(oldestSeq: oldest)
         }
         return json([
-            "events": .array(page.events.map { $0.json() }),
+            "events": .array(page.events.map { $0.json(accountId: account.id) }),
             "has_more": .bool(page.hasMore),
             "next_since": .number(Double(page.nextSince)),
             "head_seq": .number(Double(page.headSeq)),
@@ -347,14 +411,15 @@ struct AppRoutes {
     // MARK: Media
 
     func media(_ request: Request, _ context: GatewayRequestContext, head: Bool) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.mediaRead, principal)
+        try await account.grants.require(.mediaRead, principal)
         let mediaId = try context.parameters.require("media_id")
         // Never distinguish unknown from ungranted.
-        guard let record = try await deps.mediaCache.record(mediaId) else { throw APIError.chatNotGranted }
+        guard let record = try await account.mediaCache.record(mediaId) else { throw APIError.chatNotGranted }
         let visible: Set<Int64>
-        if let granted = try await deps.grants.visibleChatIds(principal) { visible = granted } else { visible = try await deps.store.effectiveMonitoredChatIds() }
-        let referencedIn = try await deps.store.mediaChatIds(mediaId)
+        if let granted = try await account.grants.visibleChatIds(principal) { visible = granted } else { visible = try await account.store.effectiveMonitoredChatIds() }
+        let referencedIn = try await account.store.mediaChatIds(mediaId)
         guard !referencedIn.isDisjoint(with: visible) else { throw APIError.chatNotGranted }
 
         var headers = HTTPFields()
@@ -366,21 +431,21 @@ struct AppRoutes {
             headers[.contentDisposition] = "inline; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\""
         }
         if head {
-            let cached = try await deps.mediaCache.isCached(mediaId)
+            let cached = try await account.mediaCache.isCached(mediaId)
             headers[.cached] = cached ? "true" : "false"
             if let size = record.media.size { headers[.contentLength] = String(size) }
             return Response(status: .ok, headers: headers)
         }
 
-        let slotKey = "media:\(principal.rateLimitKey)"
-        let cachedAlready = try await deps.mediaCache.isCached(mediaId)
+        let slotKey = "media:\(account.id):\(principal.rateLimitKey)"
+        let cachedAlready = try await account.mediaCache.isCached(mediaId)
         if !cachedAlready {
-            _ = try await deps.telegram.requireLive()
+            _ = try await account.telegram.requireLive()
             guard await deps.rateLimiter.acquire(slotKey, max: 4) else { throw APIError.rateLimited(retryAfter: 5) }
         }
         let fetch: MediaCache.Fetch
         do {
-            fetch = try await deps.mediaCache.fetch(mediaId, wait: .seconds(30))
+            fetch = try await account.mediaCache.fetch(mediaId, wait: .seconds(30))
         } catch {
             if !cachedAlready { await deps.rateLimiter.release(slotKey) }
             throw error
@@ -429,9 +494,9 @@ struct EventFilter {
     let types: Set<EventType>?
     let chatIds: Set<Int64>?
 
-    init(deps: Dependencies, principal: Principal, types requested: Set<EventType>?, chatIds requestedChats: Set<Int64>?) async throws {
-        let allowedTypes = await deps.grants.visibleEventTypes(principal)
-        let allowedChats = try await deps.grants.visibleChatIds(principal)
+    init(account: AccountRuntime, principal: Principal, types requested: Set<EventType>?, chatIds requestedChats: Set<Int64>?) async throws {
+        let allowedTypes = await account.grants.visibleEventTypes(principal)
+        let allowedChats = try await account.grants.visibleChatIds(principal)
         switch (allowedTypes, requested) {
         case (nil, let r): types = r
         case (let a?, nil): types = a

@@ -182,7 +182,8 @@ consumer.
 - **Serve other machines directly.** The API listens on `127.0.0.1` only. An app running
   elsewhere can still receive events through webhooks, and a Volgenic account the owner
   linked reaches the gateway over a connection the gateway opens.
-- **Handle more than one Telegram account**, or run on anything but macOS.
+- **Run on anything other than macOS.** (Multiple Telegram accounts are supported in one
+  gateway process; see [docs/api.md](docs/api.md#accounts).)
 
 ## Security and privacy
 

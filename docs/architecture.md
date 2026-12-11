@@ -224,13 +224,32 @@ grant takes effect immediately on HTTP, WebSocket and webhooks.
   the user's own Telegram apps behave as if the gateway did not exist.
 - **It does not join or leave chats**, and it never creates an account.
 - **It does no analysis.** No classification or statistics: that is what apps are for (message search is a filtered pass-through to Telegram's own TDLib search).
-- **It serves one Telegram account** per data directory.
+- **It serves multiple Telegram accounts** in one gateway process, each inside its own isolated
+  directory (`accounts/<account_id>/`) with a dedicated TDLib client, encrypted database key
+  (`tdlib-db-key:<account_id>`), SQLite store, event sequence, monitored set, and grants.
+  `AccountMigrator` automatically migrates legacy single-account data directories into
+  `accounts/default/` on first startup with zero re-login and crash-safe checkpoint recovery.
 - **It runs on macOS on Apple silicon only.**
 - **It does not accept connections from other machines.** Apps elsewhere use webhooks. A
   link to Volgenic is a connection the gateway makes itself, to a server the user named.
 - **It does not expose everything Telegram has.** Reactions, polls' contents, read state,
   forum topics and secret chats are outside the event format; [events.md](events.md) lists
   what is included.
+
+### Multi-account isolation
+
+`AccountManager` coordinates one `AccountRuntime` per registered account in `accounts.json`.
+All TDLib clients share the single `Receiver.shared` loop in `TDLibClient`, which demultiplexes
+updates and responses by `@client_id` and `@extra`. Each `AccountRuntime` owns its own `Store`,
+`EventLog`, `Monitor`, `Translator`, `MediaCache`, `MessageSender`, `MessageReader`, `Grants`,
+`AccessRequests`, `WebhookDispatcher`, and `TelegramSession`.
+
+`POST /v1/accounts` allocates a slot (`acc_<12 hex>`), starts its TDLib client, and exposes its
+login flow under `/v1/accounts/{id}/admin/auth/*` (and `/v1/accounts/{id}/auth/*`).
+`DELETE /v1/accounts/{id}` logs out and waits for TDLib `.closed` before removing
+`accounts/{id}/` and its secret key, promoting the next account to `primary_account_id` when
+needed. Signing into an already-connected Telegram `user_id` is rejected with
+`409 duplicate_account` without disturbing the existing session.
 
 ## Security model
 

@@ -5,7 +5,9 @@ import SwiftUI
 /// shows any of this.
 struct GatewaySection: View {
     @Environment(AppModel.self) private var model
-    @State private var confirmingSignOut = false
+    @State private var signOutAccount: AccountSummary?
+    @State private var removeAccount: AccountSummary?
+    @State private var confirmingLegacySignOut = false
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -40,10 +42,36 @@ struct GatewaySection: View {
             model.daemon.locate(config: model.config)
             model.daemon.refreshAgentState()
         }
-        .confirmationDialog("Sign out of Telegram?", isPresented: $confirmingSignOut) {
+        .confirmationDialog("Sign out of Telegram?", isPresented: $confirmingLegacySignOut) {
             Button("Sign out", role: .destructive) { Task { await model.logout() } }
         } message: {
             Text("Nothing new is collected until you sign in again. Chats, apps and collected messages are kept.")
+        }
+        .confirmationDialog(
+            "Sign out \(signOutAccount?.displayTitle ?? "account")?",
+            isPresented: Binding(get: { signOutAccount != nil }, set: { if !$0 { signOutAccount = nil } })
+        ) {
+            if let account = signOutAccount {
+                Button("Sign out", role: .destructive) {
+                    signOutAccount = nil
+                    Task { await model.logout(accountId: account.id) }
+                }
+            }
+        } message: {
+            Text("Nothing new is collected for this account until you sign in again. Its chats, apps and collected messages are kept.")
+        }
+        .confirmationDialog(
+            "Remove \(removeAccount?.displayTitle ?? "account")?",
+            isPresented: Binding(get: { removeAccount != nil }, set: { if !$0 { removeAccount = nil } })
+        ) {
+            if let account = removeAccount {
+                Button("Remove", role: .destructive) {
+                    removeAccount = nil
+                    Task { await model.removeAccount(account.id, force: true) }
+                }
+            }
+        } message: {
+            Text("Signs out of Telegram and permanently removes this account's local database, media cache and grants.")
         }
     }
 
@@ -106,13 +134,40 @@ struct GatewaySection: View {
     private var telegram: some View {
         LabeledSection("Telegram") {
             RowCard {
-                if model.authState.isLoggedIn {
-                    control("Account", detail: model.accountName ?? "Signed in", button: "Sign out…") { confirmingSignOut = true }
+                if !model.accounts.isEmpty {
+                    ForEach(model.accounts) { account in
+                        accountRow(account)
+                    }
+                    control("Accounts", detail: Wording.count(model.accounts.count, "account"), button: "Add account…", enabled: model.reachable && model.addingAccountId == nil) {
+                        Task { await model.beginAddAccount() }
+                    }
+                } else if model.authState.isLoggedIn {
+                    control("Account", detail: model.accountName ?? "Signed in", button: "Sign out…") { confirmingLegacySignOut = true }
                 } else {
                     ValueRow("Account", "Not signed in")
                 }
                 ValueRow("API ID", model.config.apiId.map { String($0) } ?? "Not set")
                 control("API hash", detail: maskedHash, button: "Edit…") { model.editingKey = true }
+            }
+        }
+    }
+
+    private func accountRow(_ account: AccountSummary) -> some View {
+        HStack(spacing: 8) {
+            StatusDot(tone: account.state.isLoggedIn ? .ok : .attention, size: 6)
+            TitleAndDetail(
+                title: account.isPrimary ? "\(account.displayTitle) · Primary" : account.displayTitle,
+                detail: "\(account.state.label) · \(Wording.count(account.monitoredChatCount, "monitored chat"))"
+            )
+            Spacer(minLength: 8)
+            if !account.isPrimary {
+                Button("Set primary") { Task { await model.setPrimaryAccount(account.id) } }
+            }
+            if account.state.isLoggedIn {
+                Button("Sign out…") { signOutAccount = account }
+            }
+            if model.accounts.count > 1 || !account.state.isLoggedIn {
+                Button("Remove…", role: .destructive) { removeAccount = account }
             }
         }
     }

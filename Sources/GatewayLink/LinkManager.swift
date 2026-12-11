@@ -27,8 +27,21 @@ public actor LinkManager: LinkReloading {
         self.factory = factory
     }
 
-    /// The links' clients as the daemon builds them: URLSession, the event log, the
-    /// Telegram handle.
+    /// The links' clients as the multi-account daemon builds them: URLSession and `AccountManager`.
+    public init(
+        secrets: any SecretStore, accounts: any LinkAccountsProviding, version: String,
+        transport: any LinkTransport = URLSessionLinkTransport(), timing: LinkTiming = .standard,
+        clock: any GatewayClock = SystemClock(), logger: Logger = Logger(label: "link")
+    ) {
+        self.init(secrets: secrets, clock: clock, logger: logger) { baseURL, token, handler in
+            try GatewayLinkClient(
+                baseURL: baseURL, token: token, transport: transport, handler: handler, accounts: accounts,
+                version: version, timing: timing, clock: clock, logger: logger
+            )
+        }
+    }
+
+    /// Single-account convenience initializer used by existing tests.
     public init(
         secrets: any SecretStore, eventLog: EventLog, telegram: any TelegramControl, version: String,
         transport: any LinkTransport = URLSessionLinkTransport(), timing: LinkTiming = .standard,

@@ -93,7 +93,8 @@ public enum LinkPolicy {
         for prefix in forbiddenPrefixes where decoded.hasPrefix(prefix) {
             return forbidden
         }
-        if decoded == "/v1/events/stream" {
+        if decoded == "/v1/events/stream"
+            || (segments.count == 6 && segments[1] == "v1" && segments[2] == "accounts" && segments[4] == "events" && segments[5] == "stream") {
             return APIError.invalidRequest("path", "the event stream is a WebSocket; send a subscribe frame instead")
         }
         return nil
@@ -112,23 +113,48 @@ enum LinkFrames {
         ]
     }
 
-    static func hello(version: String, authState: String, account: AccountInfo?, headSeq: Int64) -> JSONValue {
-        [
+    static func hello(
+        version: String, authState: String, account: AccountInfo?, headSeq: Int64,
+        primaryAccountId: String? = nil, accounts: [LinkAccountSnapshot] = []
+    ) -> JSONValue {
+        var object: JSONObjectValue = [
             "type": "hello", "protocol": .number(Double(protocolVersion)), "gateway_version": .string(version),
             "auth_state": .string(authState), "account": LinkFrames.account(account), "head_seq": .number(Double(headSeq)),
         ]
+        if let primaryAccountId {
+            object["primary_account_id"] = .string(primaryAccountId)
+        }
+        if !accounts.isEmpty {
+            object["accounts"] = .array(accounts.map { snap in
+                [
+                    "account_id": .string(snap.accountId),
+                    "label": .optional(snap.label),
+                    "is_primary": .bool(snap.isPrimary),
+                    "auth_state": .string(snap.authState),
+                    "account": LinkFrames.account(snap.account),
+                    "head_seq": .number(Double(snap.headSeq)),
+                ]
+            })
+        }
+        return .object(object)
     }
 
-    static func authState(_ state: String, account: AccountInfo?) -> JSONValue {
-        ["type": "auth_state", "auth_state": .string(state), "account": LinkFrames.account(account)]
+    static func authState(_ state: String, account: AccountInfo?, accountId: String? = nil) -> JSONValue {
+        var object: JSONObjectValue = ["type": "auth_state", "auth_state": .string(state), "account": LinkFrames.account(account)]
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 
-    static func event(_ event: Event) -> JSONValue {
-        ["type": "event", "event": event.json()]
+    static func event(_ event: Event, accountId: String? = nil) -> JSONValue {
+        var object: JSONObjectValue = ["type": "event", "event": event.json(accountId: accountId)]
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 
-    static func gap(oldestSeq: Int64) -> JSONValue {
-        ["type": "gap", "oldest_seq": .number(Double(oldestSeq))]
+    static func gap(oldestSeq: Int64, accountId: String? = nil) -> JSONValue {
+        var object: JSONObjectValue = ["type": "gap", "oldest_seq": .number(Double(oldestSeq))]
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 
     /// A frame the gateway could not act on (docs/link.md: an addition to protocol 1).

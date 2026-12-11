@@ -39,7 +39,7 @@ public enum Secrets {
         }
     }
 
-    /// The database key, generated on first use.
+    /// The database key, generated on first use (legacy single-account key name).
     public static func databaseKey(_ store: any SecretStore) throws -> Data {
         if let existing = try store.read(databaseKeyAccount) {
             guard existing.count == 32 else { throw GatewayError.keychain("\(store.description): \(databaseKeyAccount) is not a 32-byte key") }
@@ -48,6 +48,34 @@ public enum Secrets {
         let key = Identifiers.randomBytes(32)
         try store.write(databaseKeyAccount, key)
         return key
+    }
+
+    /// Secret key name for an account's 32-byte TDLib database encryption key.
+    public static func databaseKeyAccount(for accountId: String) -> String {
+        "\(databaseKeyAccount):\(accountId)"
+    }
+
+    /// Per-account 32-byte TDLib database key, generated on first use. For `"default"`, falls back
+    /// to copying any legacy `"tdlib-db-key"` so migrated sessions open without re-login.
+    public static func databaseKey(_ store: any SecretStore, accountId: String) throws -> Data {
+        let name = databaseKeyAccount(for: accountId)
+        if let existing = try store.read(name) {
+            guard existing.count == 32 else { throw GatewayError.keychain("\(store.description): \(name) is not a 32-byte key") }
+            return existing
+        }
+        if accountId == Identifiers.defaultAccountId, let legacy = try store.read(databaseKeyAccount) {
+            guard legacy.count == 32 else { throw GatewayError.keychain("\(store.description): \(databaseKeyAccount) is not a 32-byte key") }
+            try store.write(name, legacy)
+            return legacy
+        }
+        let key = Identifiers.randomBytes(32)
+        try store.write(name, key)
+        return key
+    }
+
+    /// Deletes an account's TDLib database encryption key when the account is permanently removed.
+    public static func deleteDatabaseKey(_ store: any SecretStore, accountId: String) throws {
+        try store.delete(databaseKeyAccount(for: accountId))
     }
 
     /// The admin token, generated on first use.

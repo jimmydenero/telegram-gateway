@@ -17,12 +17,14 @@ public actor MessageReader {
     private let translator: Translator
     private let telegram: any TelegramControl
     private let rateLimiter: RateLimiter
+    private let accountId: String?
 
-    public init(grants: Grants, translator: Translator, telegram: any TelegramControl, rateLimiter: RateLimiter) {
+    public init(grants: Grants, translator: Translator, telegram: any TelegramControl, rateLimiter: RateLimiter, accountId: String? = nil) {
         self.grants = grants
         self.translator = translator
         self.telegram = telegram
         self.rateLimiter = rateLimiter
+        self.accountId = accountId
     }
 
     /// Marks the chat read up to the message with public id `upTo`, or up to its newest
@@ -43,7 +45,8 @@ public actor MessageReader {
         }
         try await grants.requireChat(chatId, principal)
         if let upTo, upTo <= 0 || upTo > Int64.max >> 20 { throw APIError.invalidRequest("up_to_message_id", "must be a message id") }
-        let decision = await rateLimiter.hit("read:\(principal.rateLimitKey)", limit: Self.readsPerMinute)
+        let rateKey = accountId.map { "read:\($0):\(principal.rateLimitKey)" } ?? "read:\(principal.rateLimitKey)"
+        let decision = await rateLimiter.hit(rateKey, limit: Self.readsPerMinute)
         guard decision.allowed else { throw APIError.rateLimited(retryAfter: decision.retryAfter) }
         let tdlib = try await telegram.requireLive()
 

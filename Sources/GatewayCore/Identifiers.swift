@@ -15,6 +15,24 @@ public enum Identifiers {
     public static func grantId() -> String { "grant_" + base64url(randomBytes(12)) }
     /// `dlv_` + 16 base64url characters.
     public static func deliveryId() -> String { "dlv_" + base64url(randomBytes(12)) }
+    /// The canonical account id assigned to a zero-loss migrated or initial single-account profile.
+    public static let defaultAccountId = "default"
+    /// `acc_` + 12 lowercase hex characters (6 random bytes). Matches `^[a-z][a-z0-9_-]{0,63}$`.
+    public static func accountId() -> String {
+        "acc_" + randomBytes(6).map { String(format: "%02x", $0) }.joined()
+    }
+    /// True when `value` matches `^[a-z][a-z0-9_-]{0,63}$` (lowercase ASCII, safe on APFS and NTFS,
+    /// mathematically unambiguous from numeric Telegram chat ids).
+    public static func isValidAccountId(_ value: String) -> Bool {
+        let scalars = value.unicodeScalars
+        guard !scalars.isEmpty, scalars.count <= 64, let first = scalars.first else { return false }
+        guard first.value >= 97 && first.value <= 122 else { return false } // a-z
+        return scalars.allSatisfy { s in
+            (s.value >= 97 && s.value <= 122) || // a-z
+            (s.value >= 48 && s.value <= 57) ||  // 0-9
+            s.value == 95 || s.value == 45       // _ -
+        }
+    }
     /// A per-response request id for `X-TGW-Request-Id`.
     public static func requestTraceId() -> String { base64url(randomBytes(9)) }
 

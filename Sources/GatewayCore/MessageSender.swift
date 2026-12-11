@@ -39,9 +39,11 @@ public actor MessageSender {
     let telegram: any TelegramControl
     let rateLimiter: RateLimiter
     let clock: any GatewayClock
+    let accountId: String?
     private let timeout: Duration
 
     private let uploadDirectory: URL?
+    private let extraOutboxDirectories: [URL]
     private var uploads: [Key: URL] = [:]
     private var waiting: [Key: CheckedContinuation<Outcome, Never>] = [:]
     /// Verdicts that arrived before `send` started waiting for them (the update stream and
@@ -50,14 +52,17 @@ public actor MessageSender {
 
     public init(
         grants: Grants, translator: Translator, telegram: any TelegramControl, rateLimiter: RateLimiter,
-        clock: any GatewayClock = SystemClock(), uploadDirectory: URL? = nil, timeout: Duration = MessageSender.defaultTimeout
+        clock: any GatewayClock = SystemClock(), uploadDirectory: URL? = nil, extraOutboxDirectories: [URL] = [],
+        accountId: String? = nil, timeout: Duration = MessageSender.defaultTimeout
     ) {
         self.uploadDirectory = uploadDirectory
+        self.extraOutboxDirectories = extraOutboxDirectories
         self.grants = grants
         self.translator = translator
         self.telegram = telegram
         self.rateLimiter = rateLimiter
         self.clock = clock
+        self.accountId = accountId
         self.timeout = timeout
     }
 
@@ -195,13 +200,15 @@ public actor MessageSender {
     /// `400 invalid_request` (field `media.file_path`), so an app can send only what it put there.
     func outboxFile(_ path: String, kind: String) throws -> (url: URL, bytes: Int64) {
         guard let uploadDirectory else { throw APIError.internalError("Upload directory is not configured") }
-        let outbox = MessageSender.outbox(besides: uploadDirectory).resolvingSymlinksInPath().standardizedFileURL.path
+        let outboxes = ([MessageSender.outbox(besides: uploadDirectory)] + extraOutboxDirectories).map {
+            $0.resolvingSymlinksInPath().standardizedFileURL.path
+        }
         let url = URL(filePath: path).standardizedFileURL
         let resolved = url.resolvingSymlinksInPath().path
         let manager = FileManager.default
         // The prefix is checked on the resolved path (a link anywhere on the way out is refused), and the file itself
         // must be a regular file, not a link (`attributesOfItem` does not follow one).
-        guard resolved.hasPrefix(outbox + "/"),
+        guard outboxes.contains(where: { resolved.hasPrefix($0 + "/") }),
               let attributes = try? manager.attributesOfItem(atPath: url.path),
               attributes[.type] as? FileAttributeType == .typeRegular,
               let size = (attributes[.size] as? NSNumber)?.int64Value else {

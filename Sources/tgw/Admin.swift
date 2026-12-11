@@ -51,10 +51,44 @@ enum Admin {
     static func idList(_ value: JSONValue?) -> String {
         (value?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: ",")
     }
+
+    /// Resolves an optional `--account` / `TGW_ACCOUNT` selector (id, label, `@username`, or
+    /// Telegram user id) to a canonical `account_id`, or returns `nil` when omitted (targets primary).
+    static func resolveAccountId(_ selector: String?, client: GatewayClient) async throws -> String? {
+        let raw = (selector ?? ProcessInfo.processInfo.environment["TGW_ACCOUNT"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw, !raw.isEmpty else { return nil }
+        let reply = try await client.get("/v1/accounts")
+        guard reply.isSuccess, let accounts = reply.json["accounts"]?.arrayValue else {
+            if Identifiers.isValidAccountId(raw) { return raw }
+            throw CLIError("cannot resolve account '\(raw)': \(reply.errorMessage ?? "GET /v1/accounts failed")")
+        }
+        let needle = raw.hasPrefix("@") ? String(raw.dropFirst()).lowercased() : raw.lowercased()
+        for item in accounts {
+            guard let id = item["id"]?.stringValue else { continue }
+            if id.lowercased() == needle { return id }
+            if let label = item["label"]?.stringValue, label.lowercased() == needle { return id }
+            if let username = item["account"]?["username"]?.stringValue, username.lowercased() == needle { return id }
+            if let userId = item["account"]?["user_id"]?.stringValue, userId == raw { return id }
+        }
+        if Identifiers.isValidAccountId(raw) { return raw }
+        throw CLIError("no account matching '\(raw)' (run `tgw accounts list`)")
+    }
+
+    /// `/v1/accounts/<id>` when an account is selected, else `/v1`.
+    static func prefix(accountId: String?) -> String {
+        accountId.map { "/v1/accounts/\($0)" } ?? "/v1"
+    }
 }
 
 /// `--json` on a command prints the raw reply instead of a table.
 struct OutputOptions: ParsableArguments {
     @Flag(help: "Print the daemon's JSON reply instead of a table.")
     var json = false
+}
+
+/// `--account` (or `TGW_ACCOUNT`) targets a specific Telegram account instead of the primary.
+struct AccountOptions: ParsableArguments {
+    @Option(help: "Target account id, label, @username, or user id (defaults to TGW_ACCOUNT or primary).")
+    var account: String?
 }

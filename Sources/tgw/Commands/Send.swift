@@ -36,6 +36,7 @@ struct Send: AsyncParsableCommand {
     @Option(help: "The file's MIME type. Guessed from the file name if left out.") var mimeType: String?
     @Flag(help: "Send without a notification sound.") var silent = false
 
+    @OptionGroup var account: AccountOptions
     @OptionGroup var output: OutputOptions
 
     func validate() throws {
@@ -53,14 +54,15 @@ struct Send: AsyncParsableCommand {
 
     func run() async throws {
         let client = try Admin.client()
+        let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
         if !yes {
-            let monitored = try Admin.check(try await client.get("/v1/admin/chats"))
+            let monitored = try Admin.check(try await client.get("\(prefix)/admin/chats"))
             let title = (monitored["chats"]?.arrayValue ?? []).first { $0["id"]?.stringValue == chat }?["title"]?.stringValue
             guard let title else { throw CLIError("chat \(chat) is not monitored; the gateway sends only to monitored chats (`tgw monitor add`)") }
-            let account = try? Admin.check(try await client.get("/v1/admin/status"))["account"]?["display_name"]?.stringValue
+            let accountName = try? Admin.check(try await client.get("\(prefix)/admin/status"))["account"]?["display_name"]?.stringValue
             print("To      \(title) (\(chat))")
             if let replyTo { print("Reply   to message \(replyTo)") }
-            print("From    \(account.map { "\($0), your Telegram account" } ?? "your Telegram account")")
+            print("From    \(accountName.map { "\($0), your Telegram account" } ?? "your Telegram account")")
             print("Text    \(text)")
             if let file { print("File    \(file) (\(kind))") }
             let answer = try Prompt.line("Send this message? [y/N] ")
@@ -80,7 +82,7 @@ struct Send: AsyncParsableCommand {
             body["media"] = .object(["kind": .string(kind), "data_base64": .string(data.base64EncodedString()), "file_name": .string(url.lastPathComponent), "mime_type": .string(mime)])
         }
         if let replyTo { body["reply_to"] = .string(replyTo) }
-        let reply = try Admin.check(try await client.post("/v1/chats/\(chat)/messages", .object(body)))
+        let reply = try Admin.check(try await client.post("\(prefix)/chats/\(chat)/messages", .object(body)))
         if output.json { print(reply.pretty()); return }
         let message = reply["message"]
         print("sent: message \(message?["id"]?.stringValue ?? "?") in chat \(chat)\(message?["link"]?.stringValue.map { "  \($0)" } ?? "")")

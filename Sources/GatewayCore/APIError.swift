@@ -76,6 +76,32 @@ public struct APIError: Error, Sendable, Equatable, CustomStringConvertible {
 
     public static let notFound = APIError(status: 404, code: "not_found", message: "No such route or object.")
 
+    public static func accountNotFound(_ accountId: String) -> APIError {
+        APIError(
+            status: 404, code: "account_not_found",
+            message: "No account with id \(accountId).",
+            details: ["account_id": .string(accountId)]
+        )
+    }
+
+    public static func duplicateAccount(existingAccountId: String, userId: Int64) -> APIError {
+        APIError(
+            status: 409, code: "duplicate_account",
+            message: "This Telegram account is already signed in as \(existingAccountId).",
+            details: ["existing_account_id": .string(existingAccountId), "telegram_user_id": .id(userId)]
+        )
+    }
+
+    public static let tooManyPendingAccounts = APIError(
+        status: 409, code: "too_many_pending_accounts",
+        message: "Too many unauthenticated accounts; sign in to or remove an existing one first."
+    )
+
+    public static let noAccount = APIError(
+        status: 503, code: "no_account",
+        message: "No Telegram account is configured; create one with POST /v1/accounts."
+    )
+
     /// A send's `reply_to` / `reply_to_message_id` names a message Telegram does not have in the
     /// chat (never sent, deleted, or in another chat). Nothing is sent: TDLib would otherwise
     /// drop the reply and send the message unthreaded.

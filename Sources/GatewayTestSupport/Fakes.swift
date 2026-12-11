@@ -74,13 +74,16 @@ public actor FakeWebhookClient: WebhookHTTPClient {
 }
 
 /// Counts fake sessions that are started and not yet shut down, so a test can assert that
-/// two never exist at once.
+/// two never exist at once per account while multiple accounts run concurrently.
 public final class FakeSessionLedger: Sendable {
     private struct State {
         var live = 0
         var maxLive = 0
+        var liveByAccount: [String: Int] = [:]
+        var maxLiveByAccount: [String: Int] = [:]
         var created: [TelegramCredentials] = []
         var sessions: [FakeTelegram] = []
+        var sessionsByAccount: [String: [FakeTelegram]] = [:]
     }
 
     private let state = Mutex(State())
@@ -91,6 +94,9 @@ public final class FakeSessionLedger: Sendable {
     public var maxLive: Int { state.withLock { $0.maxLive } }
     public var created: [TelegramCredentials] { state.withLock { $0.created } }
     public var sessions: [FakeTelegram] { state.withLock { $0.sessions } }
+    public func liveCount(for accountId: String) -> Int { state.withLock { $0.liveByAccount[accountId] ?? 0 } }
+    public func maxLiveCount(for accountId: String) -> Int { state.withLock { $0.maxLiveByAccount[accountId] ?? 0 } }
+    public func sessions(for accountId: String) -> [FakeTelegram] { state.withLock { $0.sessionsByAccount[accountId] ?? [] } }
 
     /// A factory for `TelegramHost` that makes `FakeTelegram` sessions waiting for a login.
     public func factory(tdlib: (any TDLibRequesting)? = nil) -> TelegramHost.Factory {
@@ -104,15 +110,50 @@ public final class FakeSessionLedger: Sendable {
         }
     }
 
-    func started() {
-        state.withLock {
-            $0.live += 1
-            $0.maxLive = max($0.maxLive, $0.live)
+    /// A factory for `AccountManager` that binds each account id to its own `FakeTDLib` and
+    /// tracks live counts both per-account and process-wide.
+    public func multiAccountFactory(
+        initialState: AuthState? = .ready,
+        tdlibs: @escaping @Sendable (String) -> FakeTDLib = { _ in FakeTDLib() },
+        accounts: [String: AccountInfo] = [:]
+    ) -> AccountManager.SessionFactory {
+        { accountId, _, credentials, otherUserIds in
+            let tdlib = tdlibs(accountId)
+            let session = FakeTelegram(
+                state: initialState, tdlib: tdlib, ledger: self, accountId: accountId,
+                otherUserIdsProvider: otherUserIds
+            )
+            if let info = accounts[accountId] {
+                Task { await session.set(account: info) }
+            }
+            self.state.withLock {
+                $0.created.append(credentials)
+                $0.sessions.append(session)
+                $0.sessionsByAccount[accountId, default: []].append(session)
+            }
+            return session
         }
     }
 
-    func stopped() {
-        state.withLock { $0.live -= 1 }
+    func started(accountId: String? = nil) {
+        state.withLock {
+            $0.live += 1
+            $0.maxLive = max($0.maxLive, $0.live)
+            if let accountId {
+                let count = ($0.liveByAccount[accountId] ?? 0) + 1
+                $0.liveByAccount[accountId] = count
+                $0.maxLiveByAccount[accountId] = max($0.maxLiveByAccount[accountId] ?? 0, count)
+            }
+        }
+    }
+
+    func stopped(accountId: String? = nil) {
+        state.withLock {
+            $0.live -= 1
+            if let accountId {
+                $0.liveByAccount[accountId] = ($0.liveByAccount[accountId] ?? 1) - 1
+            }
+        }
     }
 }
 
@@ -122,6 +163,8 @@ public actor FakeTelegram: ManagedTelegramSession {
     public nonisolated let updates: AsyncStream<JSONBox>
     private let emit: AsyncStream<JSONBox>.Continuation
     private let ledger: FakeSessionLedger?
+    private let accountId: String?
+    private let otherUserIdsProvider: (@Sendable () async -> [Int64])?
     /// What `shutdown()` reports; false simulates a TDLib that does not close.
     public var closesCleanly = true
     public var state: AuthState?
@@ -130,24 +173,40 @@ public actor FakeTelegram: ManagedTelegramSession {
     public var accountInfo: AccountInfo?
     public var tdlib: (any TDLibRequesting)?
     public private(set) var calls: [String] = []
+    public private(set) var lastQrOtherUserIds: [Int64] = []
 
-    public init(state: AuthState? = .ready, tdlib: (any TDLibRequesting)? = nil, ledger: FakeSessionLedger? = nil) {
+    public init(
+        state: AuthState? = .ready, tdlib: (any TDLibRequesting)? = nil, ledger: FakeSessionLedger? = nil,
+        accountId: String? = nil, otherUserIdsProvider: (@Sendable () async -> [Int64])? = nil
+    ) {
         self.state = state
         self.tdlib = tdlib
         self.ledger = ledger
+        self.accountId = accountId
+        self.otherUserIdsProvider = otherUserIdsProvider
         (updates, emit) = AsyncStream.makeStream(of: JSONBox.self, bufferingPolicy: .unbounded)
     }
 
     public func start() {
         calls.append("start")
-        ledger?.started()
+        ledger?.started(accountId: accountId)
         if state == nil { state = .waitPhoneNumber }
     }
 
     public func shutdown() -> Bool {
         calls.append("shutdown")
         guard closesCleanly else { return false }
-        ledger?.stopped()
+        ledger?.stopped(accountId: accountId)
+        state = .closed
+        emit.finish()
+        return true
+    }
+
+    public func logOutAndShutdown() -> Bool {
+        calls.append("logOutAndShutdown")
+        guard closesCleanly else { return false }
+        ledger?.stopped(accountId: accountId)
+        accountInfo = nil
         state = .closed
         emit.finish()
         return true
@@ -186,8 +245,19 @@ public actor FakeTelegram: ManagedTelegramSession {
     public func account() -> AccountInfo? { accountInfo }
     public func requesting() -> (any TDLibRequesting)? { tdlib }
 
-    public func requestQr() throws {
+    public func requestQr() async throws {
+        let others: [Int64]
+        if let provider = otherUserIdsProvider {
+            others = await provider()
+        } else {
+            others = []
+        }
+        try await requestQr(otherUserIds: others)
+    }
+
+    public func requestQr(otherUserIds: [Int64]) async throws {
         calls.append("qr")
+        lastQrOtherUserIds = otherUserIds
         link = "tg://login?token=FAKE"
         state = .waitOtherDeviceConfirmation(link: link ?? "")
     }

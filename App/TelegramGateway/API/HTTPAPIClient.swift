@@ -17,64 +17,95 @@ final class HTTPAPIClient: APIClient {
         session = URLSession(configuration: configuration)
     }
 
+    private func adminPrefix(_ accountId: String?) -> String {
+        if let accountId { return "/v1/accounts/\(accountId)/admin" }
+        return "/v1/admin"
+    }
+
     // MARK: Health and status
 
     func health() async throws -> Health {
         try await get("/v1/health", authenticated: false)
     }
 
-    func adminStatus() async throws -> AdminStatus {
-        try await get("/v1/admin/status")
+    func adminStatus(accountId: String?) async throws -> AdminStatus {
+        try await get("\(adminPrefix(accountId))/status")
     }
 
     func reload() async throws -> ReloadResult {
         try await decode(try await request("POST", "/v1/admin/reload", body: nil))
     }
 
+    // MARK: Accounts
+
+    func listAccounts() async throws -> AccountList {
+        try await get("/v1/accounts")
+    }
+
+    func createAccount(label: String?) async throws -> AccountEnvelope {
+        var payload: [String: Any] = [:]
+        if let label { payload["label"] = label }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return try await decode(try await request("POST", "/v1/accounts", body: data))
+    }
+
+    func updateAccount(id: String, label: String?, primary: Bool?) async throws -> AccountEnvelope {
+        var payload: [String: Any] = [:]
+        if let label { payload["label"] = label }
+        if let primary { payload["primary"] = primary }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return try await decode(try await request("PATCH", "/v1/accounts/\(id)", body: data))
+    }
+
+    func deleteAccount(id: String, force: Bool) async throws {
+        let query = force ? [URLQueryItem(name: "force", value: "true")] : []
+        _ = try await request("DELETE", "/v1/accounts/\(id)", query: query, body: nil)
+    }
+
     // MARK: Login
 
-    func auth() async throws -> AuthInfo {
-        try await get("/v1/admin/auth")
+    func auth(accountId: String?) async throws -> AuthInfo {
+        try await get("\(adminPrefix(accountId))/auth")
     }
 
-    func requestQRLogin() async throws -> AuthInfo {
-        try await postThenAuth("/v1/admin/auth/qr", body: nil)
+    func requestQRLogin(accountId: String?) async throws -> AuthInfo {
+        try await postThenAuth("\(adminPrefix(accountId))/auth/qr", body: nil, accountId: accountId)
     }
 
-    func submitPhoneNumber(_ phoneNumber: String) async throws -> AuthInfo {
-        try await postThenAuth("/v1/admin/auth/phone", body: ["phone_number": phoneNumber])
+    func submitPhoneNumber(_ phoneNumber: String, accountId: String?) async throws -> AuthInfo {
+        try await postThenAuth("\(adminPrefix(accountId))/auth/phone", body: ["phone_number": phoneNumber], accountId: accountId)
     }
 
-    func submitCode(_ code: String) async throws -> AuthInfo {
-        try await postThenAuth("/v1/admin/auth/code", body: ["code": code])
+    func submitCode(_ code: String, accountId: String?) async throws -> AuthInfo {
+        try await postThenAuth("\(adminPrefix(accountId))/auth/code", body: ["code": code], accountId: accountId)
     }
 
-    func submitPassword(_ password: String) async throws -> AuthInfo {
-        try await postThenAuth("/v1/admin/auth/password", body: ["password": password])
+    func submitPassword(_ password: String, accountId: String?) async throws -> AuthInfo {
+        try await postThenAuth("\(adminPrefix(accountId))/auth/password", body: ["password": password], accountId: accountId)
     }
 
-    func submitEmailAddress(_ email: String) async throws -> AuthInfo {
-        try await postThenAuth("/v1/admin/auth/email", body: ["email_address": email])
+    func submitEmailAddress(_ email: String, accountId: String?) async throws -> AuthInfo {
+        try await postThenAuth("\(adminPrefix(accountId))/auth/email", body: ["email_address": email], accountId: accountId)
     }
 
-    func submitEmailCode(_ code: String) async throws -> AuthInfo {
-        try await postThenAuth("/v1/admin/auth/email_code", body: ["code": code])
+    func submitEmailCode(_ code: String, accountId: String?) async throws -> AuthInfo {
+        try await postThenAuth("\(adminPrefix(accountId))/auth/email_code", body: ["code": code], accountId: accountId)
     }
 
-    func logout() async throws {
-        _ = try await request("POST", "/v1/admin/auth/logout", body: nil)
+    func logout(accountId: String?) async throws {
+        _ = try await request("POST", "\(adminPrefix(accountId))/auth/logout", body: nil)
     }
 
     // MARK: Chats
 
-    func allChats() async throws -> [Chat] {
+    func allChats(accountId: String?) async throws -> [Chat] {
         var chats: [Chat] = []
         var cursor: String?
         // 200 per page; 50 pages is 10 000 chats, far beyond any real account.
         for _ in 0..<50 {
             var query = [URLQueryItem(name: "all", value: "true"), URLQueryItem(name: "limit", value: "200")]
             if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-            let page: ChatPage = try await get("/v1/admin/chats", query: query)
+            let page: ChatPage = try await get("\(adminPrefix(accountId))/chats", query: query)
             chats.append(contentsOf: page.chats)
             guard page.hasMore, let next = page.nextCursor, next != cursor else { break }
             cursor = next
@@ -82,56 +113,56 @@ final class HTTPAPIClient: APIClient {
         return chats
     }
 
-    func folders() async throws -> [Folder] {
-        let list: FolderList = try await get("/v1/admin/folders")
+    func folders(accountId: String?) async throws -> [Folder] {
+        let list: FolderList = try await get("\(adminPrefix(accountId))/folders")
         return list.folders
     }
 
-    func monitoredChats() async throws -> MonitoredChats {
-        try await get("/v1/admin/monitored-chats")
+    func monitoredChats(accountId: String?) async throws -> MonitoredChats {
+        try await get("\(adminPrefix(accountId))/monitored-chats")
     }
 
-    func setMonitoredChats(chatIds: [String], folderIds: [String]) async throws -> MonitoredChats {
+    func setMonitoredChats(chatIds: [String], folderIds: [String], accountId: String?) async throws -> MonitoredChats {
         let data = try APIJSON.encoder.encode(MonitoredChatsUpdate(chatIds: chatIds, folderIds: folderIds))
-        return try await decode(try await request("PUT", "/v1/admin/monitored-chats", body: data))
+        return try await decode(try await request("PUT", "\(adminPrefix(accountId))/monitored-chats", body: data))
     }
 
     // MARK: Access requests and grants
 
-    func accessRequests() async throws -> [AccessRequest] {
-        let list: AccessRequestList = try await get("/v1/admin/access-requests")
+    func accessRequests(accountId: String?) async throws -> [AccessRequest] {
+        let list: AccessRequestList = try await get("\(adminPrefix(accountId))/access-requests")
         return list.accessRequests
     }
 
-    func approve(requestId: String, selection: GrantChatSelection, scopes: [String]?) async throws -> Grant {
+    func approve(requestId: String, selection: GrantChatSelection, scopes: [String]?, accountId: String?) async throws -> Grant {
         let data = try APIJSON.encoder.encode(ApproveRequest(selection: selection, scopes: scopes))
-        return try await decode(try await request("POST", "/v1/admin/access-requests/\(requestId)/approve", body: data))
+        return try await decode(try await request("POST", "\(adminPrefix(accountId))/access-requests/\(requestId)/approve", body: data))
     }
 
-    func deny(requestId: String, reason: String?) async throws {
+    func deny(requestId: String, reason: String?, accountId: String?) async throws {
         let data = try APIJSON.encoder.encode(DenyRequest(reason: reason))
-        _ = try await request("POST", "/v1/admin/access-requests/\(requestId)/deny", body: data)
+        _ = try await request("POST", "\(adminPrefix(accountId))/access-requests/\(requestId)/deny", body: data)
     }
 
-    func grants() async throws -> [Grant] {
-        let list: GrantList = try await get("/v1/admin/grants")
+    func grants(accountId: String?) async throws -> [Grant] {
+        let list: GrantList = try await get("\(adminPrefix(accountId))/grants")
         return list.grants
     }
 
-    func grantDetail(id: String) async throws -> GrantDetail {
-        try await get("/v1/admin/grants/\(id)")
+    func grantDetail(id: String, accountId: String?) async throws -> GrantDetail {
+        try await get("\(adminPrefix(accountId))/grants/\(id)")
     }
 
-    func revoke(grantId: String) async throws {
-        _ = try await request("DELETE", "/v1/admin/grants/\(grantId)", body: nil)
+    func revoke(grantId: String, accountId: String?) async throws {
+        _ = try await request("DELETE", "\(adminPrefix(accountId))/grants/\(grantId)", body: nil)
     }
 
-    func resumeWebhook(grantId: String) async throws {
-        _ = try await request("POST", "/v1/admin/grants/\(grantId)/webhook/resume", body: nil)
+    func resumeWebhook(grantId: String, accountId: String?) async throws {
+        _ = try await request("POST", "\(adminPrefix(accountId))/grants/\(grantId)/webhook/resume", body: nil)
     }
 
-    func deliveries(grantId: String, limit: Int) async throws -> [Delivery] {
-        let list: DeliveryList = try await get("/v1/admin/grants/\(grantId)/deliveries", query: [URLQueryItem(name: "limit", value: String(limit))])
+    func deliveries(grantId: String, limit: Int, accountId: String?) async throws -> [Delivery] {
+        let list: DeliveryList = try await get("\(adminPrefix(accountId))/grants/\(grantId)/deliveries", query: [URLQueryItem(name: "limit", value: String(limit))])
         return list.deliveries
     }
 
@@ -142,14 +173,14 @@ final class HTTPAPIClient: APIClient {
     }
 
     /// The login POSTs' response bodies are not specified in docs/api.md. If the body decodes
-    /// as an `AuthInfo` it is used; otherwise the state is re-read with `GET /v1/admin/auth`.
-    private func postThenAuth(_ path: String, body: [String: String]?) async throws -> AuthInfo {
+    /// as an `AuthInfo` it is used; otherwise the state is re-read with `GET .../admin/auth`.
+    private func postThenAuth(_ path: String, body: [String: String]?, accountId: String?) async throws -> AuthInfo {
         let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
         let response = try await request("POST", path, body: data)
         if let info = try? APIJSON.decoder.decode(AuthInfo.self, from: response) {
             return info
         }
-        return try await auth()
+        return try await auth(accountId: accountId)
     }
 
     private func decode<T: Decodable>(_ data: Data) async throws -> T {

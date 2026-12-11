@@ -62,6 +62,7 @@ public protocol TelegramControl: Sendable {
     /// Set while in `wait_code`.
     func codeInfo() async -> CodeInfo?
     func requestQr() async throws
+    func requestQr(otherUserIds: [Int64]) async throws
     func setPhoneNumber(_ phone: String) async throws
     func checkCode(_ code: String) async throws
     func checkPassword(_ password: String) async throws
@@ -74,6 +75,10 @@ public protocol TelegramControl: Sendable {
 }
 
 extension TelegramControl {
+    public func requestQr(otherUserIds: [Int64]) async throws {
+        try await requestQr()
+    }
+
     /// The `tdlib.auth_state` string.
     public func authStateName() async -> String {
         await authState()?.apiName ?? "unknown"
@@ -107,6 +112,7 @@ public actor TelegramSession: ManagedTelegramSession {
     private let parameters: TDLibParameters
     private let logger: Logger
     private let makeClient: @Sendable () -> TDLibClient
+    private let otherUserIds: @Sendable () async -> [Int64]
 
     private var client: TDLibClient?
     private var pump: Task<Void, Never>?
@@ -116,10 +122,15 @@ public actor TelegramSession: ManagedTelegramSession {
     private var cachedAccount: AccountInfo?
     private var shuttingDown = false
 
-    public init(parameters: TDLibParameters, logger: Logger = Logger(label: "telegram"), makeClient: @escaping @Sendable () -> TDLibClient = { TDLibClient() }) {
+    public init(
+        parameters: TDLibParameters, logger: Logger = Logger(label: "telegram"),
+        makeClient: @escaping @Sendable () -> TDLibClient = { TDLibClient() },
+        otherUserIds: @escaping @Sendable () async -> [Int64] = { [] }
+    ) {
         self.parameters = parameters
         self.logger = logger
         self.makeClient = makeClient
+        self.otherUserIds = otherUserIds
         (updates, forward) = AsyncStream.makeStream(of: JSONBox.self, bufferingPolicy: .unbounded)
     }
 
@@ -205,6 +216,36 @@ public actor TelegramSession: ManagedTelegramSession {
         return closed
     }
 
+    /// Permanently logs out (if signed in) and closes TDLib without spawning a replacement client.
+    /// Used when deleting an account slot (`DELETE /v1/accounts/:id`).
+    @discardableResult
+    public func logOutAndShutdown() async -> Bool {
+        shuttingDown = true
+        forward.finish()
+        var closed = true
+        if let client {
+            if currentAuthState == .ready {
+                _ = try? await client.send("logOut")
+                let waitTask = Task { _ = try? await client.waitForAuthState { $0 == .closed } }
+                let timeoutTask = Task {
+                    try? await Task.sleep(for: .seconds(8))
+                    waitTask.cancel()
+                }
+                await waitTask.value
+                timeoutTask.cancel()
+            }
+            if await client.authState != .closed {
+                await client.close()
+            }
+            closed = await client.authState == .closed
+        }
+        pump?.cancel()
+        client = nil
+        cachedAccount = nil
+        currentAuthState = .closed
+        return closed
+    }
+
     // MARK: TelegramControl
 
     public func authState() -> AuthState? { currentAuthState }
@@ -228,7 +269,11 @@ public actor TelegramSession: ManagedTelegramSession {
     }
 
     public func requestQr() async throws {
-        try await authRequest("requestQrCodeAuthentication", ["other_user_ids": [Int64]()], field: "qr")
+        try await requestQr(otherUserIds: await otherUserIds())
+    }
+
+    public func requestQr(otherUserIds: [Int64]) async throws {
+        try await authRequest("requestQrCodeAuthentication", ["other_user_ids": otherUserIds], field: "qr")
     }
 
     public func setPhoneNumber(_ phone: String) async throws {

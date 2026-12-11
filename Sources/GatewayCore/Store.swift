@@ -23,13 +23,18 @@ public actor Store {
 
     /// Opens (creating if needed) the store at `paths.database`.
     public static func open(paths: Paths) throws -> Store {
-        try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
+        try open(databaseURL: paths.database)
+    }
+
+    /// Opens (creating if needed) the store at `databaseURL`.
+    public static func open(databaseURL: URL) throws -> Store {
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         var configuration = Configuration()
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA journal_mode = WAL")
             try db.execute(sql: "PRAGMA foreign_keys = ON")
         }
-        let queue = try DatabaseQueue(path: paths.database.path, configuration: configuration)
+        let queue = try DatabaseQueue(path: databaseURL.path, configuration: configuration)
         return try Store(db: queue)
     }
 
@@ -831,6 +836,28 @@ public actor Store {
             try Row.fetchAll(db, sql: "SELECT * FROM media WHERE local_path IS NOT NULL ORDER BY COALESCE(last_served_at, 0), media_id")
         }
         return rows.map(Store.mediaRecord)
+    }
+
+    /// Rewrites cached `media.local_path` entries that start with `oldPrefix` to `newPrefix`
+    /// during zero-loss legacy single-account migration.
+    @discardableResult
+    public func rewriteMediaLocalPathPrefix(from oldPrefix: String, to newPrefix: String) throws -> Int {
+        guard !oldPrefix.isEmpty, oldPrefix != newPrefix else { return 0 }
+        let escaped = oldPrefix
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+        return try db.write { db in
+            try db.execute(
+                sql: """
+                UPDATE media
+                SET local_path = ? || substr(local_path, ?)
+                WHERE local_path LIKE ? ESCAPE '\\'
+                """,
+                arguments: [newPrefix, oldPrefix.count + 1, escaped + "%"]
+            )
+            return db.changesCount
+        }
     }
 
     private static func mediaRecord(_ row: Row) -> MediaRecord {

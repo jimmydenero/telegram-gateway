@@ -94,18 +94,27 @@ types you do not know; a receiver that sees an unknown `type` drops the frame.
 The first frame on every connection:
 
 ```json
-{"type": "hello", "protocol": 1, "gateway_version": "0.1.0", "auth_state": "ready",
+{"type": "hello", "protocol": 1, "gateway_version": "0.1.0",
+ "primary_account_id": "default",
+ "auth_state": "ready",
  "account": {"id": "123456789", "name": "Ada Lovelace", "username": "ada", "phone": "+15551234567"},
- "head_seq": 4812}
+ "head_seq": 4812,
+ "accounts": [
+   {"account_id": "default", "label": "Personal", "is_primary": true, "auth_state": "ready",
+    "account": {"id": "123456789", "name": "Ada Lovelace", "username": "ada", "phone": "+15551234567"},
+    "head_seq": 4812}
+ ]}
 ```
 
 | Field | Meaning |
 |---|---|
 | `protocol` | `1`, this document. |
 | `gateway_version` | The gateway's version. |
-| `auth_state` | The Telegram sign-in state, as `GET /v1/admin/auth` reports it ([api.md](api.md#health) lists the values). `unknown` when the gateway has no `api_id` / `api_hash`. |
-| `account` | `null` unless `auth_state` is `ready`. `id` is the Telegram user id as a string, `name` the first and last name, `username` without `@` (or `null`), `phone` in international form with `+`. |
-| `head_seq` | The newest `seq` in the event log, `0` when it is empty. |
+| `primary_account_id` | Additive. The gateway's primary account id (`null` if zero accounts exist). |
+| `auth_state` | Primary account's Telegram sign-in state, as `GET /v1/admin/auth` reports it ([api.md](api.md#health) lists the values). `unknown` when the gateway has no `api_id` / `api_hash`. |
+| `account` | Primary account's Telegram identity, `null` unless `auth_state` is `ready`. `id` is the Telegram user id as a string, `name` the first and last name, `username` without `@` (or `null`), `phone` in international form with `+`. |
+| `head_seq` | Primary account's newest `seq` in the event log, `0` when it is empty. |
+| `accounts` | Additive array describing every registered account (`account_id`, `label`, `is_primary`, `auth_state`, `account`, `head_seq`). |
 
 ### `request` (Volgenic → gateway) and `response`
 
@@ -161,61 +170,72 @@ through the same authentication, rate limits and error handling that `tgw` meets
 - a path with `.` or `..` segments, `//`, a backslash, or a `?` or `#` (also when
   percent-encoded).
 
-`/v1/events/stream` answers `400 invalid_request`: it is a WebSocket, and the link has
-`subscribe` for it. An unknown `method` answers `400 invalid_request` too.
+`/v1/events/stream` and `/v1/accounts/{account_id}/events/stream` answer `400 invalid_request`:
+they are WebSockets, and the link has `subscribe` for them. An unknown `method` answers
+`400 invalid_request` too.
 
 ### What Volgenic calls
 
-All existing endpoints, specified in [api.md](api.md):
+All existing endpoints, specified in [api.md](api.md), plus `/v1/accounts` and the
+account-scoped `/v1/accounts/{account_id}/*` mirrors:
 
 | For | Endpoints |
 |---|---|
-| Sign-in | `GET /v1/admin/auth`, `POST /v1/admin/auth/{qr,phone,code,password,email,email_code,logout}` |
-| Chats and the monitored set | `GET /v1/admin/chats` (with `?all=true` the whole chat list), `GET /v1/admin/folders`, `GET` and `PUT /v1/admin/monitored-chats` |
-| History | `GET /v1/chats/{chat_id}/messages?before=…&limit=…` |
-| Media | `GET /v1/media/{media_id}` |
-| Sending | `POST /v1/chats/{chat_id}/messages` with `{"text", "reply_to_message_id"}`: the admin token may send to any monitored chat |
+| Accounts | `GET /v1/accounts`, `POST /v1/accounts`, `PATCH /v1/accounts/{account_id}`, `DELETE /v1/accounts/{account_id}` |
+| Sign-in | `GET /v1/admin/auth`, `POST /v1/admin/auth/{qr,phone,code,password,email,email_code,logout}` (and `/v1/accounts/{account_id}/admin/auth/*`) |
+| Chats and the monitored set | `GET /v1/admin/chats` (with `?all=true`), `GET /v1/admin/folders`, `GET` and `PUT /v1/admin/monitored-chats` (and account-scoped equivalents) |
+| History | `GET /v1/chats/{chat_id}/messages?before=…&limit=…` (and `/v1/accounts/{account_id}/chats/{chat_id}/messages`) |
+| Media | `GET /v1/media/{media_id}` (and `/v1/accounts/{account_id}/media/{media_id}`) |
+| Sending | `POST /v1/chats/{chat_id}/messages` (and `/v1/accounts/{account_id}/chats/{chat_id}/messages`) |
 | State | `GET /v1/admin/status` (without its `links` list over a link), `GET /v1/health` |
 
 ### `subscribe` (Volgenic → gateway) and `event`
 
 ```json
-{"type": "subscribe", "since": 4700}
+{"type": "subscribe", "account_id": "default", "since": 4700}
 ```
 
-The gateway sends every event in the event log with `seq > since`, the same events in the
-same order as `GET /v1/events/stream` with the admin token, in the format of
-[events.md](events.md): first the backlog, then each new event as it is recorded.
+The gateway sends every event in that account's event log with `seq > since`, the same events in
+the same order as `GET /v1/accounts/{account_id}/events/stream` with the admin token, in the
+format of [events.md](events.md): first the backlog, then each new event as it is recorded.
+Omitting `account_id` targets the primary account.
 
 ```json
-{"type": "event", "event": {"v": 1, "seq": 4701, "type": "message.new", …}}
+{"type": "event", "account_id": "default", "event": {"v": 1, "seq": 4701, "account_id": "default", "type": "message.new", …}}
 ```
 
 - `since` is required, a whole number of `0` or more. `0` means from the oldest event the
-  gateway still has.
+  gateway still has for that account.
+- `account_id` is optional; when omitted, the primary account is subscribed. Multiple
+  subscriptions for different `account_id` values run concurrently on the same link connection,
+  each with its own independent `since` cursor.
 - If `since` is older than the retained log (events below it were pruned,
   [api.md](api.md#retention)), the gateway first sends
-  `{"type": "gap", "oldest_seq": 4750}` and continues from the oldest event it has. The
-  missing messages can be read with the history endpoint.
-- A new `subscribe` on the same connection replaces the previous one, from its own `since`.
-- Subscriptions end with the connection. Volgenic stores the last `seq` it processed and
-  subscribes from it after every reconnect; it may receive an event it already processed and
-  deduplicates on `seq`.
+  `{"type": "gap", "account_id": "default", "oldest_seq": 4750}` and continues from the oldest
+  event it has.
+- A new `subscribe` for the same `account_id` replaces only that account's previous
+  subscription, from its own `since`.
+- Subscriptions end with the connection. Volgenic stores the last `seq` it processed per
+  account and subscribes from it after every reconnect; it may receive an event it already
+  processed and deduplicates on `(account_id, seq)`.
 - There is no `caught_up` or heartbeat frame on the link: compare with `head_seq` from
   `hello`.
 
 ### `auth_state` (gateway → Volgenic)
 
-Whenever the sign-in state or the signed-in account changes, so that Volgenic's connect
-screen follows it without polling:
+Whenever any account's sign-in state or signed-in identity changes, or an account is added or
+removed, so that Volgenic's connect screen follows it without polling:
 
 ```json
-{"type": "auth_state", "auth_state": "wait_code", "account": null}
+{"type": "auth_state", "account_id": "acc_a1b2c3d4e5f6", "auth_state": "wait_code", "account": null}
 ```
 
-`account` has the shape of the one in `hello`. The gateway checks the state every second, so
-a change shows within about `1s`. The details of a step (the QR link, where the code was
-sent, the password hint) come from `GET /v1/admin/auth`.
+When an account is permanently deleted via `DELETE /v1/accounts/{id}`, the gateway emits
+`{"type": "auth_state", "account_id": "acc_a1b2c3d4e5f6", "auth_state": "removed", "account": null}`
+and cancels any active subscription for that account. `account` has the shape of the one in
+`hello`. The gateway checks account states every second, so changes show within about `1s`.
+The details of a step (the QR link, where the code was sent, the password hint) come from
+`GET /v1/accounts/{account_id}/admin/auth` (or `GET /v1/admin/auth` for the primary account).
 
 ### `error` (gateway → Volgenic)
 

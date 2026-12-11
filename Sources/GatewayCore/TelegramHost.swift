@@ -28,6 +28,19 @@ public protocol ManagedTelegramSession: TelegramControl, TDLibRequesting {
     /// Closes TDLib and waits for it. Returns false if TDLib did not confirm it closed, in
     /// which case its directory may still be in use.
     func shutdown() async -> Bool
+    /// Logs out (if signed in) and closes TDLib without spawning a replacement client.
+    func logOutAndShutdown() async -> Bool
+}
+
+extension ManagedTelegramSession {
+    public func logOutAndShutdown() async -> Bool {
+        await shutdown()
+    }
+}
+
+/// Applies reloaded Telegram credentials to either a single `TelegramHost` or an `AccountManager`.
+public protocol TelegramReloading: Sendable {
+    func applyReload(_ wanted: TelegramCredentials?) async throws -> (telegram: TelegramReloadOutcome, accounts: [String: TelegramReloadOutcome]?)
 }
 
 /// What a reload did to the Telegram session (`POST /v1/admin/reload`).
@@ -50,7 +63,7 @@ public enum TelegramReloadOutcome: String, Sendable {
 ///
 /// With no session (no credentials configured) it behaves like a gateway without Telegram:
 /// `auth_state` is `unknown` and every TDLib request is `503 not_logged_in`.
-public actor TelegramHost: TelegramControl, TDLibRequesting {
+public actor TelegramHost: TelegramControl, TDLibRequesting, TelegramReloading {
     public typealias Factory = @Sendable (TelegramCredentials) throws -> any ManagedTelegramSession
 
     /// Updates of whichever session is current, in one stream that outlives sessions.
@@ -119,6 +132,10 @@ public actor TelegramHost: TelegramControl, TDLibRequesting {
         return hadSession ? .restarted : .started
     }
 
+    public func applyReload(_ wanted: TelegramCredentials?) async throws -> (telegram: TelegramReloadOutcome, accounts: [String: TelegramReloadOutcome]?) {
+        (try await apply(wanted), nil)
+    }
+
     /// Closes the session, if any, for good (gateway shutdown).
     public func shutdown() async {
         stopped = true
@@ -126,6 +143,26 @@ public actor TelegramHost: TelegramControl, TDLibRequesting {
         session = nil
         credentials = nil
         forward.finish()
+    }
+
+    /// Logs out (if signed in) and closes the session permanently so its directory can be deleted.
+    @discardableResult
+    public func logOutAndShutdown() async -> Bool {
+        stopped = true
+        var closed = true
+        if let session {
+            closed = await session.logOutAndShutdown()
+            if closed {
+                await pump?.value
+                pump = nil
+            }
+        }
+        if closed {
+            session = nil
+            credentials = nil
+            forward.finish()
+        }
+        return closed
     }
 
     private func close(_ old: any ManagedTelegramSession) async -> Bool {
@@ -154,6 +191,7 @@ public actor TelegramHost: TelegramControl, TDLibRequesting {
     public func requesting() async -> (any TDLibRequesting)? { session == nil ? nil : self }
 
     public func requestQr() async throws { try await required().requestQr() }
+    public func requestQr(otherUserIds: [Int64]) async throws { try await required().requestQr(otherUserIds: otherUserIds) }
     public func setPhoneNumber(_ phone: String) async throws { try await required().setPhoneNumber(phone) }
     public func checkCode(_ code: String) async throws { try await required().checkCode(code) }
     public func checkPassword(_ password: String) async throws { try await required().checkPassword(password) }
@@ -180,11 +218,17 @@ public struct ReloadResult: Sendable, Equatable {
     public var restartRequired: [String]
     /// What happened to the links to Volgenic; nil where the gateway runs no links.
     public var links: LinkReloadSummary?
+    /// Per-account outcomes when multiple accounts are managed by `AccountManager`.
+    public var accounts: [String: TelegramReloadOutcome]?
 
-    public init(telegram: TelegramReloadOutcome, restartRequired: [String], links: LinkReloadSummary? = nil) {
+    public init(
+        telegram: TelegramReloadOutcome, restartRequired: [String], links: LinkReloadSummary? = nil,
+        accounts: [String: TelegramReloadOutcome]? = nil
+    ) {
         self.telegram = telegram
         self.restartRequired = restartRequired
         self.links = links
+        self.accounts = accounts
     }
 
     public var json: JSONValue {
@@ -194,6 +238,11 @@ public struct ReloadResult: Sendable, Equatable {
             "restart_required": .array(restartRequired.map { .string($0) }),
         ]
         if let links { object["links"] = links.json }
+        if let accounts {
+            var map = JSONObjectValue()
+            for (id, outcome) in accounts { map[id] = .string(outcome.rawValue) }
+            object["accounts"] = .object(map)
+        }
         return .object(object)
     }
 }
@@ -204,7 +253,7 @@ public struct ReloadResult: Sendable, Equatable {
 public actor ConfigReloader {
     private let paths: Paths
     private let running: Config
-    private let host: TelegramHost
+    private let telegram: any TelegramReloading
     private let links: (any LinkReloading)?
     private let environment: [String: String]
 
@@ -214,7 +263,18 @@ public actor ConfigReloader {
     ) {
         self.paths = paths
         self.running = running
-        self.host = host
+        self.telegram = host
+        self.links = links
+        self.environment = environment
+    }
+
+    public init(
+        paths: Paths, running: Config, telegram: any TelegramReloading, links: (any LinkReloading)? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        self.paths = paths
+        self.running = running
+        self.telegram = telegram
         self.links = links
         self.environment = environment
     }
@@ -231,8 +291,8 @@ public actor ConfigReloader {
         if fresh.secrets != running.secrets { restart.append("secrets") }
         if fresh.eventsRetentionDays != running.eventsRetentionDays { restart.append("events_retention_days") }
         if fresh.mediaCacheMaxBytes != running.mediaCacheMaxBytes { restart.append("media_cache_max_bytes") }
-        let outcome = try await host.apply(TelegramCredentials(config: fresh))
+        let (outcome, accounts) = try await telegram.applyReload(TelegramCredentials(config: fresh))
         let linkSummary = await links?.apply(fresh.links)
-        return ReloadResult(telegram: outcome, restartRequired: restart, links: linkSummary)
+        return ReloadResult(telegram: outcome, restartRequired: restart, links: linkSummary, accounts: accounts)
     }
 }

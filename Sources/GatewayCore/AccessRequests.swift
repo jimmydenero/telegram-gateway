@@ -10,11 +10,13 @@ public actor AccessRequests {
     private let store: Store
     private let grants: Grants
     private let clock: any GatewayClock
+    private let accountId: String?
 
-    public init(store: Store, grants: Grants, clock: any GatewayClock = SystemClock()) {
+    public init(store: Store, grants: Grants, clock: any GatewayClock = SystemClock(), accountId: String? = nil) {
         self.store = store
         self.grants = grants
         self.clock = clock
+        self.accountId = accountId
     }
 
     /// What `POST /v1/access-requests` carries, already parsed.
@@ -156,13 +158,14 @@ public actor AccessRequests {
 
     /// The poll response for the app (docs/api.md `GET /v1/access-requests/{id}`).
     public func pollJSON(_ request: AccessRequest) async throws -> JSONValue {
+        var object: JSONObjectValue
         switch request.status {
         case .pending:
-            return ["request_id": .string(request.id), "status": "pending", "expires_at": .date(request.expiresAt)]
+            object = ["request_id": .string(request.id), "status": "pending", "expires_at": .date(request.expiresAt)]
         case .expired:
-            return ["request_id": .string(request.id), "status": "expired", "expires_at": .date(request.expiresAt)]
+            object = ["request_id": .string(request.id), "status": "expired", "expires_at": .date(request.expiresAt)]
         case .denied:
-            return [
+            object = [
                 "request_id": .string(request.id), "status": "denied", "denied_at": .date(request.resolvedAt),
                 "reason": .optional(request.deniedReason),
             ]
@@ -175,7 +178,7 @@ public actor AccessRequests {
             if let url = request.webhookUrl, let secret = request.issuedWebhookSecret {
                 webhook = ["url": .string(url), "secret": .string(secret)]
             }
-            return [
+            object = [
                 "request_id": .string(request.id),
                 "status": "approved",
                 "approved_at": .date(request.resolvedAt),
@@ -184,6 +187,8 @@ public actor AccessRequests {
                 "grant": grantJSON,
             ]
         }
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 
     /// The admin view, with each requested chat's title and monitoring state resolved.
@@ -202,7 +207,7 @@ public actor AccessRequests {
                 ]
             })
         }
-        return [
+        var object: JSONObjectValue = [
             "request_id": .string(request.id),
             "status": .string(request.status.rawValue),
             "name": .string(request.name),
@@ -216,5 +221,7 @@ public actor AccessRequests {
             "resolved_at": .date(request.resolvedAt),
             "grant_id": .optional(request.grantId),
         ]
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 }

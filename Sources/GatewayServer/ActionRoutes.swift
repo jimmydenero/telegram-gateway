@@ -10,32 +10,39 @@ extension AppRoutes {
         return id
     }
     func forward(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        let messages = try await deps.sender.forward(jsonBody(request, context), to: actionChat(context), as: context.requirePrincipal())
+        let account = try context.requireAccount()
+        let messages = try await account.sender.forward(jsonBody(request, context), to: actionChat(context), as: context.requirePrincipal())
         return json(["messages": .array(messages.map(\.json))], status: .created)
     }
     func edit(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        let message = try await deps.sender.edit(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), as: context.requirePrincipal())
+        let account = try context.requireAccount()
+        let message = try await account.sender.edit(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), as: context.requirePrincipal())
         return json(["message": message.json])
     }
     func deleteMessages(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        try await deps.sender.delete(jsonBody(request, context), chat: actionChat(context), as: context.requirePrincipal())
+        let account = try context.requireAccount()
+        try await account.sender.delete(jsonBody(request, context), chat: actionChat(context), as: context.requirePrincipal())
         return noContent()
     }
     func react(_ request: Request, _ context: GatewayRequestContext, remove: Bool) async throws -> Response {
-        try await deps.sender.react(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), remove: remove, as: context.requirePrincipal())
+        let account = try context.requireAccount()
+        try await account.sender.react(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), remove: remove, as: context.requirePrincipal())
         return noContent()
     }
     func vote(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        try await deps.sender.vote(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), as: context.requirePrincipal())
+        let account = try context.requireAccount()
+        try await account.sender.vote(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), as: context.requirePrincipal())
         return noContent()
     }
     func settings(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        let chat = try await deps.sender.settings(jsonBody(request, context), chat: actionChat(context), as: context.requirePrincipal())
+        let account = try context.requireAccount()
+        let chat = try await account.sender.settings(jsonBody(request, context), chat: actionChat(context), as: context.requirePrincipal())
         return json(["chat": chat.json(isMonitored: true)])
     }
     func markRead(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
+        let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
-        try await deps.grants.require(.messagesMarkRead, principal)
+        try await account.grants.require(.messagesMarkRead, principal)
         let body = try await jsonBody(request, context)
         var upTo: Int64?
         if let raw = try body.optionalString("up_to_message_id") {
@@ -43,11 +50,12 @@ extension AppRoutes {
             upTo = id
         }
         let mentions = try ActionInput.bool(body, "mentions")
-        let chat = try await deps.reader.markRead(chat: actionChat(context), upTo: upTo, mentions: mentions, as: principal)
+        let chat = try await account.reader.markRead(chat: actionChat(context), upTo: upTo, mentions: mentions, as: principal)
         return json(["chat": chat.json(isMonitored: true)])
     }
     func startChat(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        let chat = try await deps.sender.startChat(jsonBody(request, context), as: context.requirePrincipal(), store: deps.store, monitor: deps.monitor)
+        let account = try context.requireAccount()
+        let chat = try await account.sender.startChat(jsonBody(request, context), as: context.requirePrincipal(), store: account.store, monitor: account.monitor)
         return json(["chat": chat.json(isMonitored: true)], status: .created)
     }
 }

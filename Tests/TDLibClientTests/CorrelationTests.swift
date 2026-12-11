@@ -209,4 +209,72 @@ struct Harness {
         h.receiveAuthState("authorizationStateReady")
         #expect(try await client.waitForAuthState { $0 == .ready } == .ready)
     }
+
+    @Test func threeConcurrentClientsDemultiplexAndIsolateClose() async throws {
+        // Shared transport recording (clientId, request) across three concurrent TDLibClient instances.
+        final class MultiTransport: TDTransport {
+            let sent: AsyncStream<(Int32, JSONBox)>
+            private let cont: AsyncStream<(Int32, JSONBox)>.Continuation
+            init() { (sent, cont) = AsyncStream.makeStream(of: (Int32, JSONBox).self, bufferingPolicy: .unbounded) }
+            func send(clientId: Int32, request: String) {
+                if let obj = (try? JSONSerialization.jsonObject(with: Data(request.utf8))) as? JSONObject {
+                    cont.yield((clientId, JSONBox(obj)))
+                }
+            }
+        }
+        let transport = MultiTransport()
+        var inboxes: [Int32: AsyncStream<JSONBox>.Continuation] = [:]
+        var clients: [Int32: TDLibClient] = [:]
+        for cid: Int32 in [1, 2, 3] {
+            let (stream, cont) = AsyncStream.makeStream(of: JSONBox.self, bufferingPolicy: .unbounded)
+            inboxes[cid] = cont
+            clients[cid] = TDLibClient(clientId: cid, transport: transport, inbox: stream)
+        }
+        func route(_ object: JSONObject) {
+            guard let cid = object.int("@client_id").map(Int32.init) else { return }
+            inboxes[cid]?.yield(JSONBox(object))
+        }
+
+        // Send concurrent requests across all 3 clients and verify demultiplexing by @client_id + @extra.
+        let c1 = clients[1]!
+        let c2 = clients[2]!
+        let c3 = clients[3]!
+        var reqIter = transport.sent.makeAsyncIterator()
+        let r1 = Task { JSONBox(try await c1.send("getMe")) }
+        let r2 = Task { JSONBox(try await c2.send("getMe")) }
+        let r3 = Task { JSONBox(try await c3.send("getMe")) }
+        var extras: [Int32: String] = [:]
+        for _ in 0..<3 {
+            let (cid, box) = try #require(await reqIter.next())
+            extras[cid] = try #require(box.object.string("@extra"))
+        }
+        // Deliver out of order: 3, 1, 2.
+        route(["@type": "user", "@client_id": 3, "@extra": extras[3]!, "id": 300])
+        route(["@type": "user", "@client_id": 1, "@extra": extras[1]!, "id": 100])
+        route(["@type": "user", "@client_id": 2, "@extra": extras[2]!, "id": 200])
+        #expect(try await r1.value.object.int("id") == 100)
+        #expect(try await r2.value.object.int("id") == 200)
+        #expect(try await r3.value.object.int("id") == 300)
+
+        // Close client 2 and confirm clients 1 and 3 continue working normally.
+        let closing2 = Task { await c2.close() }
+        let (closeCid, closeBox) = try #require(await reqIter.next())
+        #expect(closeCid == 2 && closeBox.object.type == "close")
+        route(["@type": "ok", "@client_id": 2, "@extra": closeBox.object.string("@extra") ?? ""])
+        route(["@type": "updateAuthorizationState", "@client_id": 2, "authorization_state": ["@type": "authorizationStateClosed"]])
+        await closing2.value
+        #expect(await c2.authState == .closed)
+
+        let after1 = Task { JSONBox(try await c1.send("getChat", ["chat_id": -1001])) }
+        let after3 = Task { JSONBox(try await c3.send("getChat", ["chat_id": -1001])) }
+        var afterExtras: [Int32: String] = [:]
+        for _ in 0..<2 {
+            let (cid, box) = try #require(await reqIter.next())
+            afterExtras[cid] = try #require(box.object.string("@extra"))
+        }
+        route(["@type": "chat", "@client_id": 1, "@extra": afterExtras[1]!, "title": "Account 1 Chat"])
+        route(["@type": "chat", "@client_id": 3, "@extra": afterExtras[3]!, "title": "Account 3 Chat"])
+        #expect(try await after1.value.object.string("title") == "Account 1 Chat")
+        #expect(try await after3.value.object.string("title") == "Account 3 Chat")
+    }
 }

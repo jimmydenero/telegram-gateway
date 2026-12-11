@@ -20,23 +20,23 @@ struct MonitorCommand: AsyncParsableCommand {
         return (id, nil)
     }
 
-    static func current(_ client: GatewayClient) async throws -> (chats: [Int64], folders: [Int64]) {
-        let json = try Admin.check(try await client.get("/v1/admin/monitored-chats"))
+    static func current(_ client: GatewayClient, prefix: String) async throws -> (chats: [Int64], folders: [Int64]) {
+        let json = try Admin.check(try await client.get("\(prefix)/admin/monitored-chats"))
         let chats = (json["chat_ids"]?.arrayValue ?? []).compactMap { $0.stringValue.flatMap(Int64.init) }
         let folders = (json["folder_ids"]?.arrayValue ?? []).compactMap { $0.stringValue.flatMap(Int64.init) }
         return (chats, folders)
     }
 
-    static func put(_ client: GatewayClient, chats: [Int64], folders: [Int64]) async throws -> JSONValue {
-        try Admin.check(try await client.put("/v1/admin/monitored-chats", [
+    static func put(_ client: GatewayClient, prefix: String, chats: [Int64], folders: [Int64]) async throws -> JSONValue {
+        try Admin.check(try await client.put("\(prefix)/admin/monitored-chats", [
             "chat_ids": .array(chats.map { .id($0) }), "folder_ids": .array(folders.map { .id($0) }),
         ]))
     }
 
-    static func printSet(_ client: GatewayClient, _ set: JSONValue) async throws {
+    static func printSet(_ client: GatewayClient, prefix: String, _ set: JSONValue) async throws {
         print("chat_ids       \(Admin.idList(set["chat_ids"]))")
         print("folder_ids     \(Admin.idList(set["folder_ids"]))")
-        let chats = try Admin.check(try await client.get("/v1/admin/chats"))
+        let chats = try Admin.check(try await client.get("\(prefix)/admin/chats"))
         print("effective      \((set["effective_chat_ids"]?.arrayValue ?? []).count) chats")
         Admin.table(["id", "type", "members", "title"], (chats["chats"]?.arrayValue ?? []).map { c in
             [c["id"]?.stringValue ?? "", c["type"]?.stringValue ?? "", c["member_count"]?.intValue.map(String.init) ?? "-", c["title"]?.stringValue ?? ""]
@@ -52,15 +52,17 @@ struct MonitorCommand: AsyncParsableCommand {
         @Flag(help: "List archived chats (implies --all).")
         var archive = false
 
+        @OptionGroup var account: AccountOptions
         @OptionGroup var output: OutputOptions
 
         func run() async throws {
             let client = try Admin.client()
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
             if all || archive {
                 var cursor: String?
                 var rows: [[String]] = []
                 repeat {
-                    let path = "/v1/admin/chats?all=true&limit=200" + (archive ? "&list=archive" : "") + (cursor.map { "&cursor=\($0)" } ?? "")
+                    let path = "\(prefix)/admin/chats?all=true&limit=200" + (archive ? "&list=archive" : "") + (cursor.map { "&cursor=\($0)" } ?? "")
                     let page = try Admin.check(try await client.get(path))
                     if output.json { print(page.pretty()) }
                     rows += (page["chats"]?.arrayValue ?? []).map { c in
@@ -71,9 +73,9 @@ struct MonitorCommand: AsyncParsableCommand {
                 if !output.json { Admin.table(["id", "type", "monitored", "title"], rows) }
                 return
             }
-            let set = try Admin.check(try await client.get("/v1/admin/monitored-chats"))
+            let set = try Admin.check(try await client.get("\(prefix)/admin/monitored-chats"))
             if output.json { print(set.pretty()); return }
-            try await printSet(client, set)
+            try await printSet(client, prefix: prefix, set)
         }
     }
 
@@ -83,15 +85,18 @@ struct MonitorCommand: AsyncParsableCommand {
         @Argument(help: "Chat ids, or folder:<id>.")
         var sources: [String]
 
+        @OptionGroup var account: AccountOptions
+
         func run() async throws {
             let client = try Admin.client()
-            var (chats, folders) = try await current(client)
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            var (chats, folders) = try await current(client, prefix: prefix)
             for raw in sources {
                 let (chat, folder) = try parseSource(raw)
                 if let chat, !chats.contains(chat) { chats.append(chat) }
                 if let folder, !folders.contains(folder) { folders.append(folder) }
             }
-            try await printSet(client, try await put(client, chats: chats, folders: folders))
+            try await printSet(client, prefix: prefix, try await put(client, prefix: prefix, chats: chats, folders: folders))
         }
     }
 
@@ -101,26 +106,31 @@ struct MonitorCommand: AsyncParsableCommand {
         @Argument(help: "Chat ids, or folder:<id>.")
         var sources: [String]
 
+        @OptionGroup var account: AccountOptions
+
         func run() async throws {
             let client = try Admin.client()
-            var (chats, folders) = try await current(client)
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            var (chats, folders) = try await current(client, prefix: prefix)
             for raw in sources {
                 let (chat, folder) = try parseSource(raw)
                 if let chat { chats.removeAll { $0 == chat } }
                 if let folder { folders.removeAll { $0 == folder } }
             }
-            try await printSet(client, try await put(client, chats: chats, folders: folders))
+            try await printSet(client, prefix: prefix, try await put(client, prefix: prefix, chats: chats, folders: folders))
         }
     }
 
     struct Folders: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "List the account's chat folders.")
 
+        @OptionGroup var account: AccountOptions
         @OptionGroup var output: OutputOptions
 
         func run() async throws {
             let client = try Admin.client()
-            let json = try Admin.check(try await client.get("/v1/admin/folders"))
+            let prefix = Admin.prefix(accountId: try await Admin.resolveAccountId(account.account, client: client))
+            let json = try Admin.check(try await client.get("\(prefix)/admin/folders"))
             if output.json { print(json.pretty()); return }
             Admin.table(["id", "monitored", "chats", "title"], (json["folders"]?.arrayValue ?? []).map { f in
                 [f["id"]?.stringValue ?? "", f["is_monitored"]?.boolValue == true ? "yes" : "", String((f["chat_ids"]?.arrayValue ?? []).count), f["title"]?.stringValue ?? ""]

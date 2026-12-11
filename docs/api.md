@@ -23,6 +23,7 @@ in seconds, for example `10s`.
 ## Contents
 
 - [Conventions](#conventions)
+- [Accounts](#accounts): managing multiple Telegram accounts
 - [Authentication](#authentication)
 - [Errors](#errors)
 - [Access requests](#access-requests): how an app obtains a token
@@ -1643,26 +1644,98 @@ An app whose cursor is below the boundary learns of the gap through `410 history
 
 ## Rate limits
 
-Limits are per token (per source address for the unauthenticated endpoints) and generous,
-since the API is local. They protect Telegram's own limits (history and media are read from
-Telegram) and the gateway's database.
+Limits are per token and per account (per source address for the unauthenticated endpoints)
+and generous, since the API is local. They protect Telegram's own limits (history and media
+are read from Telegram) and the gateway's database.
 
 | What is limited | Limit |
 |---|---|
 | All requests, per token | 600 per minute |
-| `GET /v1/chats/{chat_id}/messages` | 60 per minute |
-| `GET /v1/messages/search` | 30 per minute |
-| `POST /v1/chats/{chat_id}/messages` and every [action](#message-and-chat-actions), together | 20 per minute |
-| `POST /v1/chats/{chat_id}/read` | 60 per minute |
-| `GET /v1/media/{media_id}`, uncached | 4 concurrent downloads per token |
+| `GET /v1/chats/{chat_id}/messages` | 60 per minute per account |
+| `GET /v1/messages/search` | 30 per minute per account |
+| `POST /v1/chats/{chat_id}/messages` and every [action](#message-and-chat-actions), together | 20 per minute per account |
+| `POST /v1/chats/{chat_id}/read` | 60 per minute per account |
+| `GET /v1/media/{media_id}`, uncached | 4 concurrent downloads per token and account |
 | `POST /v1/access-requests` | 10 per minute in total |
 | `GET /v1/access-requests/{id}` | 1 per 2s per request id |
-| WebSocket connections | 4 per token |
+| WebSocket connections | 4 per token and account |
 
 Exceeding a limit returns `429 rate_limited` with a `Retry-After` header (seconds) and
 `details.retry_after`. Every authenticated response carries `X-RateLimit-Limit` and
 `X-RateLimit-Remaining` for the per-token budget. The unauthenticated endpoints have no
 per-token budget and carry neither header.
+
+---
+
+## Accounts
+
+One gateway process can hold **multiple Telegram accounts** simultaneously. Each account has
+an isolated TDLib client, encrypted database, SQLite store, monitored set, grants, event log,
+media cache, and rate-limit buckets.
+
+### Account identifiers
+
+- Grammar: `^[a-z][a-z0-9_-]{0,63}$` (lowercase ASCII only, unambiguous from numeric Telegram
+  chat IDs).
+- Existing single-account installs are migrated automatically with zero data loss and zero
+  re-login to `account_id = "default"`.
+- Newly created account slots receive `acc_<12 lowercase hex>` (for example `acc_a1b2c3d4e5f6`).
+- At most 5 accounts may be pending sign-in at once (`409 too_many_pending_accounts`).
+- Signing into the same Telegram user in two slots is rejected with `409 duplicate_account`
+  (carrying `details.existing_account_id`), and the duplicate slot is signed out without
+  affecting the existing session. QR login passes `other_user_ids` of all already-ready
+  accounts to TDLib.
+
+### Account lifecycle endpoints (admin token)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/accounts` | List all accounts and `primary_account_id` |
+| `POST` | `/v1/accounts` | Create a new account slot (`{ "label": "Work" }`) and start its TDLib client (`201`) |
+| `GET` | `/v1/accounts/{account_id}` | Summary and full status of one account |
+| `PATCH` | `/v1/accounts/{account_id}` | Update `label` (string or `null`) and/or set `"primary": true` |
+| `DELETE` | `/v1/accounts/{account_id}` | Sign out, close TDLib, remove `accounts/{account_id}/`, delete its DB key, and promote the next account to primary if needed |
+
+`GET /v1/accounts`:
+
+```json
+{
+  "primary_account_id": "default",
+  "accounts": [
+    {
+      "id": "default",
+      "label": "Personal",
+      "is_primary": true,
+      "state": "ready",
+      "tdlib": { "auth_state": "ready", "connection_state": "ready" },
+      "account": { "user_id": "123456789", "display_name": "Ada Lovelace", "username": "ada", "phone_last4": "4567" },
+      "chats": 3,
+      "chats_read": 3,
+      "can_send": true,
+      "monitored_chat_count": 3,
+      "grant_count": 1,
+      "head_seq": 4812,
+      "created_at": "2026-09-29T09:00:12.004Z"
+    }
+  ]
+}
+```
+
+### Account-scoped routes & backwards compatibility
+
+Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped form under
+`/v1/accounts/{account_id}/*` and `/v1/accounts/{account_id}/admin/*` (plus
+`/v1/accounts/{account_id}/auth/*` as an alias for `/v1/accounts/{account_id}/admin/auth/*`):
+
+- An **app grant token** is bound to a single account. Calling a scoped route for a different
+  account answers `401 invalid_token` (or WebSocket close `4401`). Calling an unscoped
+  `/v1/*` route automatically resolves to the grant's owning account, even if
+  `primary_account_id` changes.
+- The **admin token** calling an unscoped `/v1/*` or `/v1/admin/*` route targets
+  `primary_account_id` (lazily creating `"default"` if zero accounts exist).
+- Events, grants, access requests, webhook deliveries, and status payloads carry an additive
+  `account_id` field. `GET /v1/health` adds `accounts_count` and `ready_accounts_count`;
+  unscoped `GET /v1/admin/status` adds `primary_account_id` and `accounts`.
 
 ---
 
@@ -1675,7 +1748,6 @@ per-token budget and carry neither header.
 | Editing or deleting other people's messages, even as a group admin | Not possible; only the account's own messages. |
 | Reaching the API from another machine | The gateway listens on `127.0.0.1` only. An app on another machine receives events through a [webhook](#webhooks); the WebSocket, history and media endpoints are reachable only from the Mac that runs the gateway. The one exception is a Volgenic server the user linked with `tgw link add`: the gateway dials it and carries its requests ([link.md](link.md)). |
 | Calling the API from a web page | No CORS headers, and the WebSocket needs an `Authorization` header, which browsers cannot set. |
-| More than one Telegram account | One gateway is signed in to one account. |
 | Secret chats | They cannot be monitored and never appear. |
 | Changing a grant's scopes or chat list in place | The user revokes the grant and the app requests access again. A folder-based grant does follow its folder ([grants.md](grants.md#folder-based-grants)). |
 | Expiring or rotating an app token | Tokens do not expire. Access ends when the user revokes the grant. |
@@ -1712,9 +1784,11 @@ per-token budget and carry neither header.
 | app | POST | `/v1/chats/{chat_id}/read` | `messages:mark_read` | Mark the chat read as the user |
 | app | POST | `/v1/chats` | `chats:manage` | Find a chat by username or phone number |
 | app | GET, HEAD | `/v1/media/{media_id}` | `media:read` | File bytes |
-| admin | GET | `/v1/admin/status` | | Full status |
-| admin | GET | `/v1/admin/auth` | | Sign-in state |
-| admin | POST | `/v1/admin/auth/{qr,phone,code,password,email,email_code,logout}` | | Drive the sign-in |
+| admin | GET, POST | `/v1/accounts` | | List accounts or create a new account slot |
+| admin | GET, PATCH, DELETE | `/v1/accounts/{account_id}` | | Inspect, update label/primary, or permanently remove an account |
+| admin | GET | `/v1/admin/status` | | Full status (also `/v1/accounts/{account_id}/admin/status`) |
+| admin | GET | `/v1/admin/auth` | | Sign-in state (also `/v1/accounts/{account_id}/admin/auth` and `/auth`) |
+| admin | POST | `/v1/admin/auth/{qr,phone,code,password,email,email_code,logout}` | | Drive the sign-in (also under `/v1/accounts/{account_id}/admin/auth/*` and `/auth/*`) |
 | admin | POST | `/v1/admin/reload` | | Re-read `config.json`; apply a new `api_id` / `api_hash` and the links in place |
 | admin | GET | `/v1/admin/links` | | Links to Volgenic and their state |
 | admin | GET | `/v1/admin/access-requests` | | Pending requests |
@@ -1731,4 +1805,6 @@ per-token budget and carry neither header.
 | admin | POST | `/v1/admin/events/prune` | | Delete old events |
 
 Rows marked "app" also accept the admin token, which behaves as a grant with every scope over
-every monitored chat.
+every monitored chat. Every app and admin route under `/v1/*` and `/v1/admin/*` (except
+`/v1/health`, `/v1/admin/reload`, `/v1/admin/links`, and `/v1/accounts*`) is also mounted under
+`/v1/accounts/{account_id}/`.

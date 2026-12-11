@@ -20,6 +20,11 @@ struct PopoverView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if model.accounts.count > 1 {
+                        Text("\(model.readyAccountCount) of \(model.accounts.count) accounts connected")
+                            .font(TypeScale.secondary)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 

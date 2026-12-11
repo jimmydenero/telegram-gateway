@@ -603,7 +603,7 @@ public struct Event: Codable, Sendable, Equatable {
     public var chatId: Int64 { chat.id }
 
     /// The wire form. `isMonitored` applies to the full chat object in `chat.updated` only.
-    public func json(isMonitored: Bool = true) -> JSONValue {
+    public func json(isMonitored: Bool = true, accountId: String? = nil) -> JSONValue {
         var object: JSONObjectValue = [
             "v": .number(Double(Event.formatVersion)),
             "seq": .optional(seq),
@@ -611,6 +611,7 @@ public struct Event: Codable, Sendable, Equatable {
             "occurred_at": .date(occurredAt),
             "recorded_at": .date(recordedAt),
         ]
+        if let accountId { object["account_id"] = .string(accountId) }
         switch payload {
         case .message(let message):
             object["chat"] = chat.json
@@ -735,7 +736,7 @@ public struct Grant: Codable, Sendable, Equatable {
 
     /// The grant object (docs/api.md "Grants"). `effectiveChatIds` and the folder title are
     /// resolved at read time by `Grants`.
-    public func json(effectiveChatIds: [Int64], folderTitle: String?, pendingWebhookEvents: Int64) -> JSONValue {
+    public func json(effectiveChatIds: [Int64], folderTitle: String?, pendingWebhookEvents: Int64, accountId: String? = nil) -> JSONValue {
         let chatsJSON: JSONValue
         switch chats {
         case .list(let ids):
@@ -743,7 +744,7 @@ public struct Grant: Codable, Sendable, Equatable {
         case .folder(let id):
             chatsJSON = ["mode": "folder", "folder_id": .id(id), "folder_title": .optional(folderTitle)]
         }
-        return [
+        var object: JSONObjectValue = [
             "id": .string(id),
             "app": ["name": .string(name), "description": .string(description)],
             "scopes": .array(scopes.map { .string($0.rawValue) }),
@@ -754,6 +755,8 @@ public struct Grant: Codable, Sendable, Equatable {
             "last_seen_at": .date(lastSeenAt),
             "revoked_at": .date(revokedAt),
         ]
+        if let accountId { object["account_id"] = .string(accountId) }
+        return .object(object)
     }
 }
 

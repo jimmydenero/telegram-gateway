@@ -10,11 +10,13 @@ struct Session: Sendable {
     let client: TDLibClient
     let parameters: TDLibParameters
     let paths: Paths
+    let accountPaths: AccountPaths
+    let accountId: String
     let lock: InstanceLock
 
     /// Creates the client and nudges TDLib so the first authorization state arrives
     /// (TDLib does nothing for a client until it receives a request).
-    static func open(credentials: Credentials, command: String) async throws -> Session {
+    static func open(credentials: Credentials, command: String, accountSelector: String? = nil) async throws -> Session {
         let paths = Paths.resolve()
         try paths.prepare()
         let lock: InstanceLock
@@ -24,18 +26,42 @@ struct Session: Sendable {
             throw CLIError(error.description)
         }
         let config = (try? Config.load(paths: paths)) ?? Config()
-        let key = try Secrets.databaseKey(Secrets.resolve(config: config, paths: paths))
+        let secrets = Secrets.resolve(config: config, paths: paths)
+        let registry = try await AccountMigrator.migrateIfNeeded(paths: paths, secrets: secrets)
+        let rawAccount = (accountSelector ?? ProcessInfo.processInfo.environment["TGW_ACCOUNT"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountId: String
+        if let rawAccount, !rawAccount.isEmpty {
+            let needle = rawAccount.hasPrefix("@") ? String(rawAccount.dropFirst()).lowercased() : rawAccount.lowercased()
+            if let match = registry.accounts.first(where: {
+                $0.id.lowercased() == needle
+                    || $0.label?.lowercased() == needle
+                    || $0.username?.lowercased() == needle
+                    || $0.telegramUserId.map(String.init) == rawAccount
+            }) {
+                accountId = match.id
+            } else if Identifiers.isValidAccountId(rawAccount) {
+                accountId = rawAccount
+            } else {
+                throw CLIError("no account matching '\(rawAccount)' in \(paths.accountsRegistry.path)")
+            }
+        } else {
+            accountId = registry.primaryAccountId ?? Identifiers.defaultAccountId
+        }
+        let accountPaths = paths.account(accountId)
+        try accountPaths.prepare()
+        let key = try Secrets.databaseKey(secrets, accountId: accountId)
         let parameters = TDLibParameters(
             apiId: credentials.apiId,
             apiHash: credentials.apiHash,
-            databaseDirectory: paths.tdlib.path,
-            filesDirectory: paths.tdlibFiles.path,
+            databaseDirectory: accountPaths.tdlib.path,
+            filesDirectory: accountPaths.tdlibFiles.path,
             databaseEncryptionKey: key,
             applicationVersion: applicationVersion
         )
         let client = TDLibClient()
         _ = try await client.send("getOption", ["name": "version"])
-        return Session(client: client, parameters: parameters, paths: paths, lock: lock)
+        return Session(client: client, parameters: parameters, paths: paths, accountPaths: accountPaths, accountId: accountId, lock: lock)
     }
 
     /// Answers `waitTdlibParameters`, then waits for `ready`. Fails with a clear message if
@@ -92,9 +118,10 @@ struct Session: Sendable {
     static func run(
         credentials: Credentials,
         command: String,
+        account: String? = nil,
         _ body: @escaping @Sendable (Session) async throws -> Void
     ) async throws {
-        let session = try await open(credentials: credentials, command: command)
+        let session = try await open(credentials: credentials, command: command, accountSelector: account)
         let work = Task { try await body(session) }
         Interrupt.install {
             warn("\ninterrupted; closing TDLib (Ctrl-C again to force quit)")

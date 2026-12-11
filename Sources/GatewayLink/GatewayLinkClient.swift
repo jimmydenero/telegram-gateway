@@ -88,8 +88,8 @@ public actor GatewayLinkClient {
     private let endpoint: URL
     private let transport: any LinkTransport
     private let handler: any LinkRequestHandling
-    private let eventLog: EventLog
-    private let telegram: any TelegramControl
+    private let accounts: any LinkAccountsProviding
+    private let emitAccountId: Bool
     private let version: String
     private let timing: LinkTiming
     private let clock: any GatewayClock
@@ -100,17 +100,28 @@ public actor GatewayLinkClient {
     private var connection: (any LinkConnection)?
 
     public init(
-        baseURL: String, token: String, transport: any LinkTransport, handler: any LinkRequestHandling, eventLog: EventLog,
-        telegram: any TelegramControl, version: String, timing: LinkTiming = .standard, clock: any GatewayClock = SystemClock(),
-        logger: Logger = Logger(label: "link")
+        baseURL: String, token: String, transport: any LinkTransport, handler: any LinkRequestHandling,
+        accounts: any LinkAccountsProviding, version: String, timing: LinkTiming = .standard,
+        clock: any GatewayClock = SystemClock(), logger: Logger = Logger(label: "link")
+    ) throws {
+        try self.init(
+            baseURL: baseURL, token: token, transport: transport, handler: handler, accounts: accounts,
+            emitAccountId: true, version: version, timing: timing, clock: clock, logger: logger
+        )
+    }
+
+    private init(
+        baseURL: String, token: String, transport: any LinkTransport, handler: any LinkRequestHandling,
+        accounts: any LinkAccountsProviding, emitAccountId: Bool, version: String, timing: LinkTiming,
+        clock: any GatewayClock, logger: Logger
     ) throws {
         self.baseURL = baseURL
         self.token = token
         endpoint = try LinkSettings.endpoint(for: baseURL)
         self.transport = transport
         self.handler = handler
-        self.eventLog = eventLog
-        self.telegram = telegram
+        self.accounts = accounts
+        self.emitAccountId = emitAccountId
         self.version = version
         self.timing = timing
         self.clock = clock
@@ -118,6 +129,19 @@ public actor GatewayLinkClient {
         logger[metadataKey: "link"] = .string(baseURL)
         self.logger = logger
         status = LinkStatus(baseURL: baseURL, state: .stopped, since: clock.now)
+    }
+
+    public init(
+        baseURL: String, token: String, transport: any LinkTransport, handler: any LinkRequestHandling, eventLog: EventLog,
+        telegram: any TelegramControl, version: String, timing: LinkTiming = .standard, clock: any GatewayClock = SystemClock(),
+        logger: Logger = Logger(label: "link")
+    ) throws {
+        try self.init(
+            baseURL: baseURL, token: token, transport: transport, handler: handler,
+            accounts: SingleLinkAccountProvider(accountId: Identifiers.defaultAccountId, eventLog: eventLog, telegram: telegram),
+            emitAccountId: false,
+            version: version, timing: timing, clock: clock, logger: logger
+        )
     }
 
     public func currentStatus() -> LinkStatus { status }
@@ -212,10 +236,18 @@ public actor GatewayLinkClient {
     private func serve(_ connection: any LinkConnection) async -> LinkTransportError {
         let lastHeard = Mutex(ContinuousClock.now)
         let sender = FrameSender(connection: connection)
-        let hello = await currentAuth()
+        let initialSnapshots = await accounts.accountSnapshots()
+        let initialPrimary = await accounts.primaryAccountId()
+        let primarySnapshot = initialPrimary.flatMap { id in initialSnapshots.first { $0.accountId == id } } ?? initialSnapshots.first
         do {
-            let head = (try? await eventLog.headSeq()) ?? 0
-            try await sender.send(LinkFrames.hello(version: version, authState: hello.state, account: hello.account, headSeq: head))
+            try await sender.send(LinkFrames.hello(
+                version: version,
+                authState: primarySnapshot?.authState ?? "unknown",
+                account: primarySnapshot?.account,
+                headSeq: primarySnapshot?.headSeq ?? 0,
+                primaryAccountId: initialPrimary,
+                accounts: initialSnapshots
+            ))
         } catch let error as LinkTransportError {
             return error
         } catch {
@@ -225,10 +257,11 @@ public actor GatewayLinkClient {
         let (frames, framesIn) = AsyncStream.makeStream(of: JSONValue.self)
         let ending = Mutex<LinkTransportError?>(nil)
         let handler = self.handler
-        let eventLog = self.eventLog
+        let accounts = self.accounts
+        let emitAccountId = self.emitAccountId
         let timing = self.timing
         let logger = self.logger
-        var subscription: Task<Void, Never>?
+        var subscriptions: [String: Task<Void, Never>] = [:]
 
         await withTaskGroup(of: Void.self) { group in
             // Inbound frames, until the connection ends.
@@ -264,16 +297,28 @@ public actor GatewayLinkClient {
                     }
                 }
             }
-            // Sign-in state changes.
+            // Sign-in state changes across all accounts (including account additions and removals).
             group.addTask {
-                var last = hello
+                var last: [String: AuthSnapshot] = Dictionary(
+                    uniqueKeysWithValues: initialSnapshots.map { ($0.accountId, AuthSnapshot(state: $0.authState, account: $0.account)) }
+                )
                 while !Task.isCancelled {
                     try? await Task.sleep(for: timing.authPollInterval)
                     if Task.isCancelled { return }
-                    let now = await self.currentAuth()
-                    guard now != last else { continue }
-                    last = now
-                    try? await sender.send(LinkFrames.authState(now.state, account: now.account))
+                    let snapshots = await accounts.accountSnapshots()
+                    let current = Dictionary(
+                        uniqueKeysWithValues: snapshots.map { ($0.accountId, AuthSnapshot(state: $0.authState, account: $0.account)) }
+                    )
+                    for snap in snapshots {
+                        let now = AuthSnapshot(state: snap.authState, account: snap.account)
+                        if last[snap.accountId] != now {
+                            try? await sender.send(LinkFrames.authState(now.state, account: now.account, accountId: emitAccountId ? snap.accountId : nil))
+                        }
+                    }
+                    for removedId in last.keys where current[removedId] == nil {
+                        try? await sender.send(LinkFrames.authState("removed", account: nil, accountId: emitAccountId ? removedId : nil))
+                    }
+                    last = current
                 }
             }
 
@@ -285,33 +330,39 @@ public actor GatewayLinkClient {
                         if let reply { try? await sender.send(reply) }
                     }
                 case "subscribe":
-                    subscription?.cancel()
                     guard let since = frame["since"]?.int64Value, since >= 0 else {
-                        subscription = nil
                         try? await sender.send(LinkFrames.error(code: "invalid_request", message: "subscribe needs since, a non-negative integer."))
                         continue
                     }
-                    logger.info("link: subscribed from seq \(since)")
-                    subscription = Task { await GatewayLinkClient.stream(since: since, eventLog: eventLog, sender: sender) }
+                    let requestedAccountId = frame["account_id"]?.stringValue
+                    guard let (resolvedAccountId, eventLog) = await accounts.eventLog(for: requestedAccountId) else {
+                        try? await sender.send(LinkFrames.error(code: "account_not_found", message: "No account with id \(requestedAccountId ?? "primary")."))
+                        continue
+                    }
+                    subscriptions[resolvedAccountId]?.cancel()
+                    logger.info("link: subscribed account \(resolvedAccountId) from seq \(since)")
+                    subscriptions[resolvedAccountId] = Task {
+                        await GatewayLinkClient.stream(
+                            since: since,
+                            accountId: emitAccountId ? resolvedAccountId : nil,
+                            eventLog: eventLog,
+                            sender: sender
+                        )
+                    }
                 default:
                     logger.debug("link: ignoring a frame of type \(frame["type"]?.stringValue ?? "?")")
                 }
             }
-            subscription?.cancel()
+            for (_, task) in subscriptions { task.cancel() }
             group.cancelAll()
         }
-        await subscription?.value
+        for (_, task) in subscriptions { await task.value }
         return ending.withLock { $0 } ?? .closed(code: nil, reason: "connection ended")
     }
 
     struct AuthSnapshot: Equatable, Sendable {
         var state: String
         var account: AccountInfo?
-    }
-
-    private func currentAuth() async -> AuthSnapshot {
-        let state = await telegram.authStateName()
-        return AuthSnapshot(state: state, account: state == "ready" ? await telegram.account() : nil)
     }
 
     /// Runs one `request` frame; nil when the frame has no id to answer to.
@@ -332,7 +383,7 @@ public actor GatewayLinkClient {
 
     /// The event log from `since`: a `gap` first if `since` is below what is retained, then
     /// the backlog, then live events, until cancelled or the connection fails.
-    static func stream(since: Int64, eventLog: EventLog, sender: FrameSender) async {
+    static func stream(since: Int64, accountId: String?, eventLog: EventLog, sender: FrameSender) async {
         let heads = await eventLog.subscribe()
         var cursor = since
         func drain() async throws {
@@ -341,13 +392,13 @@ public actor GatewayLinkClient {
                 do {
                     page = try await eventLog.page(since: cursor, limit: 500)
                 } catch EventLog.PageError.historyPruned(let oldest) {
-                    try await sender.send(LinkFrames.gap(oldestSeq: oldest))
+                    try await sender.send(LinkFrames.gap(oldestSeq: oldest, accountId: accountId))
                     cursor = oldest - 1
                     continue
                 }
                 for event in page.events {
                     if Task.isCancelled { return }
-                    try await sender.send(LinkFrames.event(event))
+                    try await sender.send(LinkFrames.event(event, accountId: accountId))
                 }
                 cursor = max(cursor, page.nextSince)
                 if !page.hasMore { return }
@@ -362,6 +413,27 @@ public actor GatewayLinkClient {
         } catch {
             return
         }
+    }
+}
+
+/// Adapts a single `(EventLog, TelegramControl)` pair for backwards-compatible callers/tests.
+private struct SingleLinkAccountProvider: LinkAccountsProviding {
+    let accountId: String
+    let eventLog: EventLog
+    let telegram: any TelegramControl
+
+    func primaryAccountId() async -> String? { accountId }
+
+    func accountSnapshots() async -> [LinkAccountSnapshot] {
+        let state = await telegram.authStateName()
+        let account = state == "ready" ? await telegram.account() : nil
+        let headSeq = (try? await eventLog.headSeq()) ?? 0
+        return [LinkAccountSnapshot(accountId: accountId, authState: state, account: account, headSeq: headSeq)]
+    }
+
+    func eventLog(for accountId: String?) async -> (accountId: String, eventLog: EventLog)? {
+        if let accountId, accountId != self.accountId { return nil }
+        return (self.accountId, eventLog)
     }
 }
 

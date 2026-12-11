@@ -186,6 +186,8 @@ struct Health: Decodable, Hashable, Sendable {
     var time: Date
     var tdlib: TDLibState
     var headSeq: Int
+    var accountsCount: Int?
+    var readyAccountsCount: Int?
 }
 
 /// The logged-in Telegram account, from `GET /v1/admin/status`.
@@ -194,6 +196,41 @@ struct Account: Decodable, Hashable, Sendable {
     var displayName: String
     var username: String?
     var phoneLast4: String?
+}
+
+/// One account entry from `GET /v1/accounts` (and `AdminStatus.accounts`).
+struct AccountSummary: Decodable, Hashable, Identifiable, Sendable {
+    var id: String
+    var label: String?
+    var isPrimary: Bool
+    var state: AuthState
+    var tdlib: TDLibState
+    var account: Account?
+    var chats: Int
+    var chatsRead: Int
+    var canSend: Bool
+    var monitoredChatCount: Int
+    var grantCount: Int
+    var headSeq: Int
+    var createdAt: Date
+
+    var displayTitle: String {
+        if let label, !label.isEmpty { return label }
+        if let username = account?.username, !username.isEmpty { return "@\(username)" }
+        if let name = account?.displayName, !name.isEmpty { return name }
+        return id
+    }
+}
+
+struct AccountList: Decodable, Hashable, Sendable {
+    var primaryAccountId: String?
+    var accounts: [AccountSummary]
+}
+
+struct AccountEnvelope: Decodable, Hashable, Sendable {
+    var account: AccountSummary
+    var status: AdminStatus?
+    var primaryAccountId: String?
 }
 
 struct WebhookCounts: Decodable, Hashable, Sendable {
@@ -225,6 +262,8 @@ struct AdminStatus: Decodable, Hashable, Sendable {
     var oldestSeq: Int?
     var mediaCacheBytes: Int
     var backfill: BackfillStatus
+    var primaryAccountId: String?
+    var accounts: [AccountSummary]?
 }
 
 /// What `POST /v1/admin/reload` did to the gateway's Telegram session.
@@ -274,17 +313,20 @@ struct AuthInfo: Decodable, Hashable, Sendable {
     var passwordHint: String?
     /// In `wait_code`: where Telegram sent the code (`sms`, `telegram_message`, `call`…).
     var codeType: String?
+    /// Last async auth error (for example `duplicate_account`), if any.
+    var error: APIError?
 
-    init(authState: AuthState, qrLink: String? = nil, phoneHint: String? = nil, passwordHint: String? = nil, codeType: String? = nil) {
+    init(authState: AuthState, qrLink: String? = nil, phoneHint: String? = nil, passwordHint: String? = nil, codeType: String? = nil, error: APIError? = nil) {
         self.authState = authState
         self.qrLink = qrLink
         self.phoneHint = phoneHint
         self.passwordHint = passwordHint
         self.codeType = codeType
+        self.error = error
     }
 
     private enum CodingKeys: String, CodingKey {
-        case authState, qrLink, phoneHint, passwordHint, codeType
+        case authState, qrLink, phoneHint, passwordHint, codeType, error
     }
 
     init(from decoder: Decoder) throws {
@@ -294,6 +336,7 @@ struct AuthInfo: Decodable, Hashable, Sendable {
         phoneHint = try container.decodeIfPresent(String.self, forKey: .phoneHint)
         passwordHint = try container.decodeIfPresent(String.self, forKey: .passwordHint)
         codeType = try container.decodeIfPresent(String.self, forKey: .codeType)
+        error = try container.decodeIfPresent(APIError.self, forKey: .error)
     }
 }
 
