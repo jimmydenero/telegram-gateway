@@ -327,6 +327,33 @@ import Testing
         #expect(await core.tdlib.requests.filter { $0.object.type == "getUserFullInfo" }.count == 1)
     }
 
+    /// After a restart nothing has been read: a list still shows presence (the user comes from
+    /// TDLib's cache), and a status update for a user not read yet is not dropped.
+    @Test func presenceSurvivesARestart() async throws {
+        let core = try await Core()
+        var ada = Fixtures.user(id: Fixtures.adaId, first: "Ada", last: "Lovelace", username: "ada").object
+        ada["phone_number"] = "15550001234"
+        ada["status"] = ["@type": "userStatusOffline", "was_online": 1_790_000_000] as JSONObject
+        await core.tdlib.add(user: JSONBox(ada))
+        #expect(await core.translator.chatUser(Fixtures.privateChatId) == nil)
+        let listed = await core.translator.chatUserLoadingIfNeeded(Fixtures.privateChatId)
+        #expect(listed?.phoneNumber == "+15550001234" && listed?.status == .offline(wasOnlineAt: Date(timeIntervalSince1970: 1_790_000_000)))
+        #expect(listed?.bio == nil)
+        #expect(await core.tdlib.requests.filter { $0.object.type == "getUserFullInfo" }.isEmpty)
+
+        let fresh = try await Core()
+        await fresh.tdlib.add(user: JSONBox(ada))
+        let status = JSONBox([
+            "@type": "updateUserStatus", "user_id": Fixtures.adaId, "status": ["@type": "userStatusOnline", "expires": 1_790_000_300] as JSONObject,
+        ])
+        // A user TDLib has no private chat with is not looked up.
+        #expect(try await fresh.translator.translate(update: status).isEmpty)
+        _ = try await fresh.translator.translate(update: Fixtures.updateNewChat(Fixtures.privateChat(userId: Fixtures.adaId, title: "Ada Lovelace")))
+        let changed = try await fresh.translator.translate(update: status)
+        #expect(changed.count == 1)
+        #expect(await fresh.translator.chatUser(Fixtures.adaId)?.status == .online(expiresAt: Date(timeIntervalSince1970: 1_790_000_300)))
+    }
+
     @Test func chatUpdatedWithChangesAndMemberCountCoalescing() async throws {
         let core = try await Core()
         try await core.monitor.setMonitoredSet(MonitoredSet(chatIds: [Fixtures.groupId]))

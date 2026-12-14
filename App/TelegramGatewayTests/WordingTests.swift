@@ -11,6 +11,7 @@ struct WordingTests {
         #expect(Permission.name("history:read") == "Past messages")
         #expect(Permission.name("media:read") == "Photos and files")
         #expect(Permission.name("chats:read") == "Chat names and details")
+        #expect(Permission.name("contacts:read") == "Contact details")
         #expect(Permission.name("messages:send") == "Send and react")
         #expect(Permission.name("chats:manage") == "Manage chats")
         #expect(Permission.name("messages:mark_read") == "Mark as read")

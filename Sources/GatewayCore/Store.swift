@@ -443,7 +443,15 @@ public actor Store {
     }
 
     /// Count of events after `since` visible to a chat set / type set (webhook `pending_events`).
-    public func eventCount(since: Int64, types: Set<EventType>?, chatIds: Set<Int64>?) throws -> Int64 {
+    /// `withContacts: false` leaves out the events only the other person changing (no `contacts:read`).
+    public func eventCount(since: Int64, types: Set<EventType>?, chatIds: Set<Int64>?, withContacts: Bool = true) throws -> Int64 {
+        let total = try eventCount(since: since, types: types, chatIds: chatIds)
+        guard !withContacts, total > 0 else { return total }
+        let updates = try events(since: since, limit: Int(Int32.max), types: [.chatUpdated], chatIds: chatIds)
+        return total - Int64(updates.filter(\.isContactOnly).count)
+    }
+
+    private func eventCount(since: Int64, types: Set<EventType>?, chatIds: Set<Int64>?) throws -> Int64 {
         if let chatIds, chatIds.isEmpty { return 0 }
         if let types, types.isEmpty { return 0 }
         var sql = "SELECT COUNT(*) FROM events WHERE seq > ?"

@@ -67,7 +67,7 @@ Timestamps are RFC 3339 in UTC ([api.md](api.md#timestamps)). Ids are strings
 | `message.new` | `message` | A message arrives in a monitored chat, including messages the user sends themselves (`is_outgoing: true`), and for each message the gateway finds when catching up after being offline. | `messages:read` |
 | `message.edited` | `message` | A message's text, caption or media is edited. The full message is sent, not a difference. | `messages:read` |
 | `message.deleted` | `message_ids` | Messages are deleted for everyone. | `messages:read` |
-| `chat.updated` | `chat` (full), `changes` | The chat's title, username, photo, member count or mute state changes, or a private chat's other person comes online, goes offline or changes their bio. | `chats:read` |
+| `chat.updated` | `chat` (full), `changes` | The chat's title, username, photo, member count or mute state changes, or a private chat's other person comes online, goes offline or changes their bio. | `chats:read`; the `user` part needs `contacts:read` |
 | `chat.read` | `unread_count`, `unread_mention_count`, `last_read_inbox_message_id`, `last_read_outbox_message_id`, `is_marked_as_unread` | Read state changes, at most once per chat per second. | `chats:read` |
 | `chat.position` | `is_pinned`, `order`, `is_archived` | Main-list order, pin or archive state changes. | `chats:read` |
 | `message.reactions` | `message_id`, `reactions` | Message reactions change. | `messages:read` |
@@ -225,7 +225,7 @@ dropped from TDLib's local cache, produces nothing (in TDLib's terms, the event 
 
 `chat` is the full [chat object](api.md#the-chat-object) after the change. `changes` lists
 which of `title`, `username`, `photo`, `member_count`, `is_muted` and `user` changed. `user` is a
-private chat's other person ([api.md](api.md#the-chat-object)): their online status changing in a
+private chat's other person ([api.md](api.md#the-chat-object); only for an app holding `contacts:read`: others never receive a `chat.updated` whose only change is `user`, and the chat object in their events has no `user`): their online status changing in a
 way a person would see (an online user staying active, which only moves `expires_at`, is not
 one), or their bio or groups in common once a single read fetched them. Changes to the member count
 alone are coalesced to at most one `chat.updated` per chat per `05:00`.

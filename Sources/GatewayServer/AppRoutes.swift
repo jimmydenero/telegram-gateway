@@ -215,9 +215,10 @@ struct AppRoutes {
         let account = try context.requireAccount()
         let principal = try context.requirePrincipal()
         try await account.grants.require(.chatsRead, principal)
+        let withContacts = principal.grant?.has(.contactsRead) ?? true
         var items: [JSONValue] = []
         for (chat, isMonitored) in try await account.grants.chats(for: principal) {
-            items.append(await account.live(chat).json(isMonitored: isMonitored))
+            items.append(await account.live(chat).json(isMonitored: isMonitored, includeUser: withContacts))
         }
         return json(["chats": .array(items)])
     }
@@ -236,10 +237,11 @@ struct AppRoutes {
         // A single read of a private chat carries the other person's bio and groups in common
         // (docs/api.md "The chat object"): one getUserFullInfo, which the list never makes. Left
         // out while Telegram isn't connected.
-        if chat.type == .private, await account.telegram.isReady(), let user = await account.translator.userWithFullInfo(chatId) {
+        let withContacts = principal.grant?.has(.contactsRead) ?? true
+        if withContacts, chat.type == .private, await account.telegram.isReady(), let user = await account.translator.userWithFullInfo(chatId) {
             live.user = user
         }
-        return json(["chat": live.json(isMonitored: monitored)])
+        return json(["chat": live.json(isMonitored: monitored, includeUser: withContacts)])
     }
 
     // MARK: History & Search
@@ -403,12 +405,12 @@ struct AppRoutes {
         let filter = try await EventFilter(account: account, principal: principal, types: try query.eventTypes(), chatIds: try query.chatIds())
         let page: EventLog.Page
         do {
-            page = try await account.eventLog.page(since: since, limit: limit, types: filter.types, chatIds: filter.chatIds)
+            page = try await account.eventLog.page(since: since, limit: limit, types: filter.types, chatIds: filter.chatIds, withContacts: filter.withContacts)
         } catch EventLog.PageError.historyPruned(let oldest) {
             throw APIError.historyPruned(oldestSeq: oldest)
         }
         return json([
-            "events": .array(page.events.map { $0.json(accountId: account.id) }),
+            "events": .array(page.events.map { $0.json(accountId: account.id, includeContact: filter.withContacts) }),
             "has_more": .bool(page.hasMore),
             "next_since": .number(Double(page.nextSince)),
             "head_seq": .number(Double(page.headSeq)),
@@ -500,8 +502,12 @@ struct AppRoutes {
 struct EventFilter {
     let types: Set<EventType>?
     let chatIds: Set<Int64>?
+    /// Whether the principal holds `contacts:read` (admin does): the events reporting only the
+    /// other person changing, and the `user` object on chat objects, are left out otherwise.
+    let withContacts: Bool
 
     init(account: AccountRuntime, principal: Principal, types requested: Set<EventType>?, chatIds requestedChats: Set<Int64>?) async throws {
+        withContacts = principal.grant?.has(.contactsRead) ?? true
         let allowedTypes = await account.grants.visibleEventTypes(principal)
         let allowedChats = try await account.grants.visibleChatIds(principal)
         switch (allowedTypes, requested) {

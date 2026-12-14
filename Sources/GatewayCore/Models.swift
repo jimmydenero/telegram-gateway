@@ -243,7 +243,9 @@ public struct ChatInfo: Codable, Sendable, Equatable {
 
     public var summary: ChatSummary { ChatSummary(id: id, type: type, title: title, username: username, state: state) }
 
-    public func json(isMonitored: Bool) -> JSONValue {
+    /// `includeUser: false` leaves out the other person's phone, presence, bio and groups in common,
+    /// for an app without `contacts:read` (docs/grants.md).
+    public func json(isMonitored: Bool, includeUser: Bool = true) -> JSONValue {
         var object: JSONObjectValue = [
             "id": .id(id),
             "type": .string(type.rawValue),
@@ -254,7 +256,7 @@ public struct ChatInfo: Codable, Sendable, Equatable {
             "photo": photo?.json ?? .null,
         ]
         for (key, value) in ChatState.fields(state) { object[key] = value }
-        if let user { object["user"] = user.json }
+        if includeUser, let user { object["user"] = user.json }
         return .object(object)
     }
 
@@ -691,8 +693,16 @@ public struct Event: Codable, Sendable, Equatable {
 
     public var chatId: Int64 { chat.id }
 
+    /// A `chat.updated` that reports only the other person changing (presence, bio): an app
+    /// without `contacts:read` does not receive it.
+    public var isContactOnly: Bool {
+        if type == .chatUpdated, case .chat(_, let changes) = payload { return changes == ["user"] }
+        return false
+    }
+
     /// The wire form. `isMonitored` applies to the full chat object in `chat.updated` only.
-    public func json(isMonitored: Bool = true, accountId: String? = nil) -> JSONValue {
+    /// `includeContact: false` is the form for an app without `contacts:read`: the chat object has no `user`.
+    public func json(isMonitored: Bool = true, accountId: String? = nil, includeContact: Bool = true) -> JSONValue {
         var object: JSONObjectValue = [
             "v": .number(Double(Event.formatVersion)),
             "seq": .optional(seq),
@@ -709,7 +719,7 @@ public struct Event: Codable, Sendable, Equatable {
             object["chat"] = chat.json
             object["message_ids"] = .array(ids.map { .id($0) })
         case .chat(let info, let changes):
-            object["chat"] = info.json(isMonitored: isMonitored)
+            object["chat"] = info.json(isMonitored: isMonitored, includeUser: includeContact)
             object["changes"] = .array(changes.map { .string($0) })
         case .monitoring(let info):
             object["chat"] = chat.json
@@ -738,6 +748,9 @@ public enum Scope: String, Codable, Sendable, CaseIterable, Comparable {
     case historyRead = "history:read"
     case mediaRead = "media:read"
     case chatsRead = "chats:read"
+    /// The other person of a private chat: phone number, online / last seen, bio, groups in common
+    /// (`user` on the chat object, and the `chat.updated` events that report it changing).
+    case contactsRead = "contacts:read"
     /// Sending text messages as the user to the granted chats (`MessageSender`).
     case messagesSend = "messages:send"
     case chatsManage = "chats:manage"

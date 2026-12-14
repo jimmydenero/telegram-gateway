@@ -574,9 +574,9 @@ new events only, and earlier ones are read with `GET /v1/events`.
 | `order` | Main-list position as a decimal string; higher comes first, `"0"` means absent from the main list. |
 | `is_archived` | Boolean; present in the archive list. |
 | `is_muted` | Boolean; chat notifications muted, including inherited notification-scope settings. |
-| `user` | Private chats only: the other person, as `{id, phone_number, status}`, plus `bio` and `groups_in_common` on a single read (below). Left out for groups and channels, and for a private chat the gateway hasn't read since it started. |
+| `user` | Private chats only, and only for a grant holding `contacts:read` (or the admin token): the other person, as `{id, phone_number, status}`, plus `bio` and `groups_in_common` on a single read (below). Left out for groups and channels, for an app without `contacts:read`, and while TDLib has no record of the person. |
 
-**The other person of a private chat.** `user.phone_number` is `+` and digits, or `null` when
+**The other person of a private chat.** Only an app holding the `contacts:read` scope ("Contact details") receives `user`, in chat objects and in events; an app with `chats:read` alone sees the chat exactly as before, and the `chat.updated` events that only report the person changing are not sent to it. `user.phone_number` is `+` and digits, or `null` when
 they hide it from this account. `user.status` is what Telegram shows of when they were last
 online, or `null` when it shows nothing (they were never seen, or a bot):
 
@@ -586,12 +586,12 @@ online, or `null` when it shows nothing (they were never seen, or a bot):
 | `offline` | Last seen at `was_online_at`. |
 | `recently`, `last_week`, `last_month` | The rounded answers Telegram gives for someone who hides the exact time. |
 
-Both come from TDLib's own cache (`getUser`), so listing chats asks Telegram nothing. A single
+Both come from TDLib's own cache (`getUser`), so listing chats asks Telegram nothing, and after a gateway restart the list still carries them: the gateway reads the person from that cache when the chat object is built. A single
 read of a private chat, `GET /v1/chats/{chat_id}`, also carries `user.bio` (the empty string when
 they have none) and `user.groups_in_common` (how many groups this account shares with them): that
 read asks TDLib for the person's full profile (`getUserFullInfo`), which may be one request to
 Telegram, so the lists never include them. After a single read, later chat objects for the same
-chat carry them too, until the gateway restarts. Status changes arrive as `chat.updated` with
+chat carry them too, until the gateway restarts. A single read by an app without `contacts:read` makes no `getUserFullInfo` request. Status changes arrive as `chat.updated` with
 `changes: ["user"]` ([events.md](events.md#chatupdated)). Reading a status never makes the
 account appear online.
 
@@ -696,7 +696,7 @@ chats in its current `effective_chat_ids`, and only the event types its scopes a
 | Event types | Scope needed |
 |---|---|
 | `message.new`, `message.edited`, `message.deleted` | `messages:read` |
-| `chat.updated`, `monitoring.started`, `monitoring.stopped` | `chats:read` |
+| `chat.updated`, `monitoring.started`, `monitoring.stopped` | `chats:read` (a `chat.updated` with `changes: ["user"]`, and the `user` object inside any `chat.updated`, also need `contacts:read`) |
 
 A chat that joins a grant (through its folder) brings its stored events with it; a chat that
 leaves takes them out of view.

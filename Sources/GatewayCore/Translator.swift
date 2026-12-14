@@ -360,13 +360,20 @@ public actor Translator {
             return [.chatChanged(chatId: id)]
 
         case "updateUserStatus":
-            // Only users whose private chat was read: the rest have no chat object to carry it.
-            guard let id = update.int64("user_id"), var known = chatUsers[id] else { return [] }
+            guard let id = update.int64("user_id") else { return [] }
             let status = UserStatus(tdlib: update.object("status"))
-            let was = known.status
-            known.status = status
-            chatUsers[id] = known
-            return UserStatus.sameShown(was, status) ? [] : [.userChanged(chatId: id)]
+            if var known = chatUsers[id] {
+                let was = known.status
+                known.status = status
+                chatUsers[id] = known
+                return UserStatus.sameShown(was, status) ? [] : [.userChanged(chatId: id)]
+            }
+            // Not read since the gateway started (a restart empties the cache): look the user up, but
+            // only for a person TDLib has a private chat with; the rest have no chat object to carry it.
+            guard rawStates[id] != nil, var person = await loadedUser(id) else { return [] }
+            person.status = status
+            chatUsers[id] = person
+            return [.userChanged(chatId: id)]
 
         case "updateUserFullInfo":
             // Only once a single read asked for it: the list never carries bio or groups in common.
@@ -840,6 +847,23 @@ public actor Translator {
     /// The other person of a private chat as last read or updated, or nil for a chat not read since
     /// the gateway started (and for groups and channels).
     public func chatUser(_ chatId: Int64) -> ChatUser? { chatUsers[chatId] }
+
+    /// `chatUser`, reading the user from TDLib's cache (`getUser`, nothing asked of Telegram) when the
+    /// chat hasn't been read since the gateway started, so a list shows presence after a restart.
+    public func chatUserLoadingIfNeeded(_ chatId: Int64) async -> ChatUser? {
+        if let known = chatUsers[chatId] { return known }
+        guard let person = await loadedUser(chatId) else { return nil }
+        // A read that raced this one wins: keep what it stored.
+        if let known = chatUsers[chatId] { return known }
+        chatUsers[chatId] = person
+        return person
+    }
+
+    /// A private chat's user from `getUser` (a private chat's id is its user's id); nil when TDLib has none.
+    private func loadedUser(_ userId: Int64) async -> ChatUser? {
+        guard let raw = try? await tdlib.request("getUser", ["user_id": userId]).object else { return nil }
+        return ChatUser(id: userId, tdlib: raw)
+    }
 
     /// A private chat's other person with their bio and groups in common (`getUserFullInfo`, which
     /// may ask Telegram), for a single read of the chat: never for the list, so opening a chat

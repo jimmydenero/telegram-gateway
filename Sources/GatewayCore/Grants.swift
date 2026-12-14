@@ -134,7 +134,7 @@ public actor Grants {
         if case .folder(let id) = grant.chats { folderTitle = try await store.folder(id)?.title }
         var pending: Int64 = 0
         if let webhook = grant.webhook {
-            pending = try await store.eventCount(since: webhook.cursorSeq, types: Grants.visibleEventTypes(scopes: grant.scopes), chatIds: Set(effective))
+            pending = try await store.eventCount(since: webhook.cursorSeq, types: Grants.visibleEventTypes(scopes: grant.scopes), chatIds: Set(effective), withContacts: grant.has(.contactsRead))
         }
         return grant.json(effectiveChatIds: effective, folderTitle: folderTitle, pendingWebhookEvents: pending, accountId: accountId)
     }

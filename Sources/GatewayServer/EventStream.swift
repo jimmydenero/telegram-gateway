@@ -91,13 +91,13 @@ struct EventStream {
             while true {
                 let page: EventLog.Page
                 do {
-                    page = try await account.eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds)
+                    page = try await account.eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds, withContacts: filter.withContacts)
                 } catch EventLog.PageError.historyPruned(let oldest) {
                     try await writer.send(EventStream.errorFrame(APIError.historyPruned(oldestSeq: oldest)))
                     try await outbound.close(.unknown(4410), reason: "history_pruned")
                     return
                 }
-                for event in page.events { try await writer.send(EventStream.eventFrame(event, accountId: account.id)) }
+                for event in page.events { try await writer.send(EventStream.eventFrame(event, accountId: account.id, includeContact: filter.withContacts)) }
                 cursor = max(page.nextSince, cursor)
                 if !page.hasMore {
                     cursor = max(cursor, page.headSeq)
@@ -130,8 +130,8 @@ struct EventStream {
                         while true {
                             let head = try await eventLog.headSeq()
                             if head - cursor > EventStream.slowConsumerLag { return .slow }
-                            let page = try await eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds)
-                            for event in page.events { try await writer.send(EventStream.eventFrame(event, accountId: accountId)) }
+                            let page = try await eventLog.page(since: cursor, limit: EventStream.backlogPageSize, types: filter.types, chatIds: filter.chatIds, withContacts: filter.withContacts)
+                            for event in page.events { try await writer.send(EventStream.eventFrame(event, accountId: accountId, includeContact: filter.withContacts)) }
                             cursor = max(cursor, page.hasMore ? page.nextSince : page.headSeq)
                             if !page.hasMore { break }
                         }
@@ -192,8 +192,8 @@ struct EventStream {
         try await outbound.close(.unknown(code), reason: error.code)
     }
 
-    static func eventFrame(_ event: Event, accountId: String? = nil) -> JSONValue {
-        ["type": "event", "event": event.json(accountId: accountId)]
+    static func eventFrame(_ event: Event, accountId: String? = nil, includeContact: Bool = true) -> JSONValue {
+        ["type": "event", "event": event.json(accountId: accountId, includeContact: includeContact)]
     }
 
     static func errorFrame(_ error: APIError) -> JSONValue {
