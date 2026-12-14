@@ -60,6 +60,7 @@ public struct AccountRuntime: Sendable {
     public func live(_ chat: ChatInfo) async -> ChatInfo {
         var chat = chat
         if let state = await translator.state(chat.id) { chat.state = state }
+        if chat.type == .private, let user = await translator.chatUserLoadingIfNeeded(chat.id) { chat.user = user }
         return chat
     }
 }

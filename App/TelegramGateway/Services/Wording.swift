@@ -16,7 +16,7 @@ enum Tone: Equatable, Sendable {
 /// A **scope** (docs/grants.md) in plain words. The identifier appears only as a tooltip.
 enum Permission {
     /// Canonical display order, whatever order the API returned.
-    static let order = ["messages:read", "history:read", "media:read", "chats:read", "messages:send", "messages:mark_read", "chats:manage"]
+    static let order = ["messages:read", "history:read", "media:read", "chats:read", "contacts:read", "messages:send", "messages:mark_read", "chats:manage"]
 
     /// "New messages"
     static func name(_ scope: String) -> String {
@@ -25,6 +25,7 @@ enum Permission {
         case "history:read": "Past messages"
         case "media:read": "Photos and files"
         case "chats:read": "Chat names and details"
+        case "contacts:read": "Contact details"
         case "messages:send": "Send and react"
         case "messages:mark_read": "Mark as read"
         case "chats:manage": "Manage chats"
@@ -39,6 +40,7 @@ enum Permission {
         case "history:read": "Messages from before the app was connected"
         case "media:read": "Download what is attached to those messages"
         case "chats:read": "Titles, usernames and member counts"
+        case "contacts:read": "The phone number, online or last seen, bio and shared groups of the other person in your private chats"
         case "messages:send": "Sends messages and files as you, forwards, edits and deletes what you sent, reacts and votes; people see it as you"
         case "messages:mark_read": "Mark messages read as you: senders see read receipts"
         case "chats:manage": "Pins, archives and mutes these chats, and finds chats by username or phone number"

@@ -167,7 +167,7 @@ Two sets determine what an app receives, and [grants.md](grants.md) explains the
 - The **monitored set** is global: the chats the gateway watches at all. Only the user
   changes it.
 - A **grant** is one app's access: a token, a set of **scopes** (kinds of data:
-  `messages:read`, `history:read`, `media:read`, `chats:read`, and the one action,
+  `messages:read`, `history:read`, `media:read`, `chats:read`, `contacts:read`, and the one action,
   `messages:send`) and a set of chats, given either as a list or as a Telegram chat folder.
 
 What an app can see at any moment is its granted chats intersected with the monitored set,

@@ -187,6 +187,7 @@ public actor WebhookDispatcher {
 
             let types = Grants.visibleEventTypes(scopes: grant.scopes)
             let chats = Set(try await grants.effectiveChatIds(grant))
+            let withContacts = grant.has(.contactsRead)
 
             var delivery: Delivery
             var events: [Event]
@@ -195,12 +196,12 @@ public actor WebhookDispatcher {
                 delivery = unfinished
                 events = try await store.events(seqs: unfinished.seqs)
             } else {
-                var page = try await eventLog.page(since: webhook.cursorSeq, limit: WebhookDispatcher.maxBatchEvents, types: types, chatIds: chats)
+                var page = try await eventLog.page(since: webhook.cursorSeq, limit: WebhookDispatcher.maxBatchEvents, types: types, chatIds: chats, withContacts: withContacts)
                 if page.events.isEmpty { return .wait }
                 if page.events.count < WebhookDispatcher.maxBatchEvents {
                     // Give the burst 500 ms to accumulate, then take what is there.
                     try await clock.sleep(for: WebhookDispatcher.batchDelay)
-                    page = try await eventLog.page(since: webhook.cursorSeq, limit: WebhookDispatcher.maxBatchEvents, types: types, chatIds: chats)
+                    page = try await eventLog.page(since: webhook.cursorSeq, limit: WebhookDispatcher.maxBatchEvents, types: types, chatIds: chats, withContacts: withContacts)
                 }
                 events = WebhookDispatcher.trimToSize(page.events)
                 try Task.checkCancellation()
@@ -233,7 +234,7 @@ public actor WebhookDispatcher {
             }
             delivery.sentAt = clock.now
             try await store.updateDelivery(delivery)
-            let body = WebhookDispatcher.body(deliveryId: delivery.id, grantId: grantId, sentAt: delivery.sentAt, events: events, accountId: accountId)
+            let body = WebhookDispatcher.body(deliveryId: delivery.id, grantId: grantId, sentAt: delivery.sentAt, events: events, accountId: accountId, includeContact: grant.has(.contactsRead))
             let headers: [(String, String)] = [
                 ("Content-Type", "application/json; charset=utf-8"),
                 ("User-Agent", "TelegramGateway/1"),
@@ -327,13 +328,13 @@ public actor WebhookDispatcher {
     }
 
     /// The delivery body, byte-exact: this is what gets signed.
-    public static func body(deliveryId: String, grantId: String, sentAt: Date, events: [Event], accountId: String? = nil) -> Data {
+    public static func body(deliveryId: String, grantId: String, sentAt: Date, events: [Event], accountId: String? = nil, includeContact: Bool = true) -> Data {
         var object: JSONObjectValue = [
             "v": .number(Double(Event.formatVersion)),
             "delivery_id": .string(deliveryId),
             "grant_id": .string(grantId),
             "sent_at": .date(sentAt),
-            "events": .array(events.map { $0.json(accountId: accountId) }),
+            "events": .array(events.map { $0.json(accountId: accountId, includeContact: includeContact) }),
         ]
         if let accountId { object["account_id"] = .string(accountId) }
         return JSONValue.object(object).serialized()

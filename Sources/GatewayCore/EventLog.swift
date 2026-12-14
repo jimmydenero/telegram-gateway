@@ -57,16 +57,28 @@ public actor EventLog {
     /// type. `limit` is clamped to 1…1000. Throws `PageError.historyPruned` when the consumer
     /// would miss pruned events: `since + 1` is below the oldest retained `seq`. `since = 0`
     /// is the documented "from the beginning of retained history" and never throws.
-    public func page(since: Int64, limit: Int, types: Set<EventType>? = nil, chatIds: Set<Int64>? = nil) async throws -> Page {
+    public func page(since: Int64, limit: Int, types: Set<EventType>? = nil, chatIds: Set<Int64>? = nil, withContacts: Bool = true) async throws -> Page {
         let limit = min(max(limit, 1), 1000)
         if since > 0, let oldest = try await store.oldestSeq(), since + 1 < oldest {
             throw PageError.historyPruned(oldestSeq: oldest)
         }
-        var events = try await store.events(since: since, limit: limit + 1, types: types, chatIds: chatIds)
-        let hasMore = events.count > limit
-        if hasMore { events.removeLast() }
+        // Without `contacts:read` the events that only report the other person changing are skipped,
+        // and the cursor still moves past them; a run of them never ends a page empty while more follow.
+        var events: [Event] = []
+        var cursor = since
+        var hasMore = false
+        while true {
+            var raw = try await store.events(since: cursor, limit: limit + 1, types: types, chatIds: chatIds)
+            let more = raw.count > limit
+            if more { raw.removeLast() }
+            guard let last = raw.last else { hasMore = false; break }
+            cursor = last.seq ?? cursor
+            events += withContacts ? raw : raw.filter { !$0.isContactOnly }
+            hasMore = more
+            if !more || !events.isEmpty { break }
+        }
         let head = try await headSeq()
-        return Page(events: events, hasMore: hasMore, nextSince: events.last?.seq ?? since, headSeq: head)
+        return Page(events: events, hasMore: hasMore, nextSince: cursor, headSeq: head)
     }
 
     /// How many events after `since` a given filter would see (webhook `pending_events`).

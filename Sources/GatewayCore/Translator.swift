@@ -67,6 +67,10 @@ public enum Translated: Sendable, Equatable {
     case messageReactions(chatId: Int64, messageId: Int64, [Reaction])
     /// A poll's votes changed or it was closed. Public message id.
     case pollUpdated(chatId: Int64, messageId: Int64, Poll)
+    /// The other person of a private chat changed in a way a person would see: their online
+    /// status, bio or groups in common. The monitor emits `chat.updated` with
+    /// `changes: ["user"]` if the chat is monitored.
+    case userChanged(chatId: Int64)
 
     public static func == (lhs: Translated, rhs: Translated) -> Bool {
         switch (lhs, rhs) {
@@ -80,6 +84,7 @@ public enum Translated: Sendable, Equatable {
         case (.chatState(let c1, let s1), .chatState(let c2, let s2)): c1 == c2 && s1 == s2
         case (.messageReactions(let c1, let m1, let r1), .messageReactions(let c2, let m2, let r2)): c1 == c2 && m1 == m2 && r1 == r2
         case (.pollUpdated(let c1, let m1, let p1), .pollUpdated(let c2, let m2, let p2)): c1 == c2 && m1 == m2 && p1 == p2
+        case (.userChanged(let a), .userChanged(let b)): a == b
         default: false
         }
     }
@@ -96,6 +101,10 @@ public actor Translator {
     /// Each cached user's profile photo record, indexed with every message they send so `GET /v1/media` serves it
     /// to whoever may read that chat.
     private var userPhotos: [Int64: MediaRecord] = [:]
+    /// The other person of each private chat read so far, by chat id (a private chat's id is its
+    /// user's id), kept current by `updateUser`, `updateUserStatus` and `updateUserFullInfo`.
+    /// Memory only.
+    private var chatUsers: [Int64: ChatUser] = [:]
     /// (chat id, message id, edit date) already emitted as `message.edited`, most recent last.
     private var recentEdits: [EditKey] = []
 
@@ -342,7 +351,39 @@ public actor Translator {
             userCache.removeValue(forKey: id)
             userPhotos.removeValue(forKey: id)
             chatCache.removeValue(forKey: id)
+            if var known = chatUsers[id] {
+                let fresh = ChatUser(id: id, tdlib: update.object("user"))
+                known.phoneNumber = fresh.phoneNumber
+                known.status = fresh.status
+                chatUsers[id] = known
+            }
             return [.chatChanged(chatId: id)]
+
+        case "updateUserStatus":
+            guard let id = update.int64("user_id") else { return [] }
+            let status = UserStatus(tdlib: update.object("status"))
+            if var known = chatUsers[id] {
+                let was = known.status
+                known.status = status
+                chatUsers[id] = known
+                return UserStatus.sameShown(was, status) ? [] : [.userChanged(chatId: id)]
+            }
+            // Not read since the gateway started (a restart empties the cache): look the user up, but
+            // only for a person TDLib has a private chat with; the rest have no chat object to carry it.
+            guard rawStates[id] != nil, var person = await loadedUser(id) else { return [] }
+            person.status = status
+            chatUsers[id] = person
+            return [.userChanged(chatId: id)]
+
+        case "updateUserFullInfo":
+            // Only once a single read asked for it: the list never carries bio or groups in common.
+            guard let id = update.int64("user_id"), let full = update.object("user_full_info"),
+                  let known = chatUsers[id], known.bio != nil || known.groupsInCommon != nil else { return [] }
+            var next = known
+            (next.bio, next.groupsInCommon) = Translator.fullInfoFields(full)
+            guard next != known else { return [] }
+            chatUsers[id] = next
+            return [.userChanged(chatId: id)]
 
         case "updateChatFolders":
             let folders = (update.array("chat_folders") ?? []).compactMap { any -> (id: Int64, title: String)? in
@@ -736,6 +777,7 @@ public actor Translator {
     public func chatInfo(_ chatId: Int64, refresh: Bool = false) async throws -> ChatInfo {
         if !refresh, var cached = chatCache[chatId] {
             cached.state = state(chatId)
+            if let user = chatUsers[chatId] { cached.user = user }
             return cached
         }
         let chat: JSONObject
@@ -758,7 +800,20 @@ public actor Translator {
         case "chatTypePrivate":
             let userId = type?.int64("user_id") ?? chatId
             let sender = try await user(userId)
-            info = ChatInfo(id: chatId, type: .private, title: title, username: sender.username, memberCount: nil, photo: photo)
+            var person: ChatUser?
+            if let raw = try? await tdlib.request("getUser", ["user_id": userId]).object {
+                let fresh = ChatUser(id: userId, tdlib: raw)
+                // Keep the bio and groups a single read fetched; getUser has neither.
+                if var known = chatUsers[chatId] {
+                    known.phoneNumber = fresh.phoneNumber
+                    known.status = fresh.status
+                    person = known
+                } else {
+                    person = fresh
+                }
+                chatUsers[chatId] = person
+            }
+            info = ChatInfo(id: chatId, type: .private, title: title, username: sender.username, memberCount: nil, photo: photo, user: person)
         case "chatTypeBasicGroup":
             var memberCount: Int?
             if let groupId = type?.int64("basic_group_id") {
@@ -787,6 +842,46 @@ public actor Translator {
         var result = info
         result.state = state(chatId)
         return result
+    }
+
+    /// The other person of a private chat as last read or updated, or nil for a chat not read since
+    /// the gateway started (and for groups and channels).
+    public func chatUser(_ chatId: Int64) -> ChatUser? { chatUsers[chatId] }
+
+    /// `chatUser`, reading the user from TDLib's cache (`getUser`, nothing asked of Telegram) when the
+    /// chat hasn't been read since the gateway started, so a list shows presence after a restart.
+    public func chatUserLoadingIfNeeded(_ chatId: Int64) async -> ChatUser? {
+        if let known = chatUsers[chatId] { return known }
+        guard let person = await loadedUser(chatId) else { return nil }
+        // A read that raced this one wins: keep what it stored.
+        if let known = chatUsers[chatId] { return known }
+        chatUsers[chatId] = person
+        return person
+    }
+
+    /// A private chat's user from `getUser` (a private chat's id is its user's id); nil when TDLib has none.
+    private func loadedUser(_ userId: Int64) async -> ChatUser? {
+        guard let raw = try? await tdlib.request("getUser", ["user_id": userId]).object else { return nil }
+        return ChatUser(id: userId, tdlib: raw)
+    }
+
+    /// A private chat's other person with their bio and groups in common (`getUserFullInfo`, which
+    /// may ask Telegram), for a single read of the chat: never for the list, so opening a chat
+    /// costs one request and listing two hundred costs none. Nil for a chat that isn't private or
+    /// whose user isn't known.
+    public func userWithFullInfo(_ chatId: Int64) async -> ChatUser? {
+        if chatUsers[chatId] == nil { _ = try? await chatInfo(chatId) }
+        guard let user = chatUsers[chatId] else { return nil }
+        guard let full = try? await tdlib.request("getUserFullInfo", ["user_id": user.id]).object else { return user }
+        var next = chatUsers[chatId] ?? user
+        (next.bio, next.groupsInCommon) = Translator.fullInfoFields(full)
+        chatUsers[chatId] = next
+        return next
+    }
+
+    /// A `userFullInfo`'s bio (empty when none) and groups-in-common count.
+    static func fullInfoFields(_ full: JSONObject) -> (String, Int) {
+        (full.object("bio")?.string("text") ?? "", max(0, full.int("group_in_common_count") ?? 0))
     }
 
     /// The chat with its read state as TDLib holds it now, for the answer to the gateway's own

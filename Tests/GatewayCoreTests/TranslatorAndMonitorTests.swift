@@ -161,7 +161,8 @@ import Testing
         let group = try await core.translator.chatInfo(Fixtures.groupId)
         #expect(group.type == .supergroup && group.memberCount == 4200 && group.photo == nil)
         let priv = try await core.translator.chatInfo(Fixtures.privateChatId)
-        #expect(priv == ChatInfo(id: Fixtures.privateChatId, type: .private, title: "Ada Lovelace", username: "ada", memberCount: nil, photo: nil, state: ChatState()))
+        #expect(priv == ChatInfo(id: Fixtures.privateChatId, type: .private, title: "Ada Lovelace", username: "ada", memberCount: nil, photo: nil, state: ChatState(),
+                                 user: ChatUser(id: Fixtures.adaId, phoneNumber: nil, status: nil)))
         let basic = try await core.translator.chatInfo(Fixtures.basicGroupChatId)
         #expect(basic.type == .basicGroup && basic.memberCount == 12 && basic.username == nil)
         await core.tdlib.add(chat: Fixtures.secretChat(id: 77))
@@ -280,6 +281,77 @@ import Testing
         #expect(page.events[0].occurredAt == Date(timeIntervalSince1970: 1_790_000_115))
         #expect(page.events[1].payload == .messageIds([1520, 1521]))
         #expect(page.events[1].json()["message_ids"] == ["1520", "1521"])
+    }
+
+    /// A private chat carries its other person: phone and online status in every read, and
+    /// `chat.updated` with `changes: ["user"]` when what a person would see changes; an online
+    /// user's extended expiry is not a change. Bio and groups in common only after a single read.
+    @Test func privateChatsCarryTheirUserAndPresenceChanges() async throws {
+        let core = try await Core()
+        var ada = Fixtures.user(id: Fixtures.adaId, first: "Ada", last: "Lovelace", username: "ada").object
+        ada["phone_number"] = "15550001234"
+        ada["status"] = ["@type": "userStatusOnline", "expires": 1_790_000_300] as JSONObject
+        await core.tdlib.add(user: JSONBox(ada))
+        await core.tdlib.on("getUserFullInfo") { _ in
+            ["@type": "userFullInfo", "bio": ["@type": "formattedText", "text": "Analyst"] as JSONObject, "group_in_common_count": 2]
+        }
+        try await core.monitor.setMonitoredSet(MonitoredSet(chatIds: [Fixtures.privateChatId]))
+        let listed = try await core.translator.chatInfo(Fixtures.privateChatId).json(isMonitored: true)
+        #expect(listed["user"]?["phone_number"] == "+15550001234" && listed["user"]?["status"]?["type"] == "online")
+        #expect(listed["user"]?["bio"] == nil)
+
+        func status(_ type: String, _ at: Int) -> JSONBox {
+            var s: JSONObject = ["@type": type]
+            s[type == "userStatusOnline" ? "expires" : "was_online"] = at
+            return JSONBox(["@type": "updateUserStatus", "user_id": Fixtures.adaId, "status": s])
+        }
+        let head = try await core.eventLog.headSeq()
+        await core.monitor.handle(update: status("userStatusOnline", 1_790_000_600))
+        #expect(try await core.eventLog.headSeq() == head)
+        await core.monitor.handle(update: status("userStatusOffline", 1_790_000_500))
+        let page = try await core.eventLog.page(since: head, limit: 10)
+        #expect(page.events.count == 1 && page.events.first?.type == .chatUpdated)
+        let json = try #require(page.events.first?.json())
+        #expect(json["changes"] == ["user"])
+        #expect(json["chat"]?["user"]?["status"]?["type"] == "offline")
+        #expect(json["chat"]?["user"]?["status"]?["was_online_at"] == .string(Timestamp.format(Date(timeIntervalSince1970: 1_790_000_500))))
+
+        let full = await core.translator.userWithFullInfo(Fixtures.privateChatId)
+        #expect(full?.bio == "Analyst" && full?.groupsInCommon == 2)
+        await core.monitor.handle(update: JSONBox([
+            "@type": "updateUserFullInfo", "user_id": Fixtures.adaId,
+            "user_full_info": ["@type": "userFullInfo", "bio": ["text": "Mathematician"] as JSONObject, "group_in_common_count": 2] as JSONObject,
+        ]))
+        let last = try await core.eventLog.page(since: head + 1, limit: 10).events.last
+        #expect(last?.json()["chat"]?["user"]?["bio"] == "Mathematician")
+        #expect(await core.tdlib.requests.filter { $0.object.type == "getUserFullInfo" }.count == 1)
+    }
+
+    /// After a restart nothing has been read: a list still shows presence (the user comes from
+    /// TDLib's cache), and a status update for a user not read yet is not dropped.
+    @Test func presenceSurvivesARestart() async throws {
+        let core = try await Core()
+        var ada = Fixtures.user(id: Fixtures.adaId, first: "Ada", last: "Lovelace", username: "ada").object
+        ada["phone_number"] = "15550001234"
+        ada["status"] = ["@type": "userStatusOffline", "was_online": 1_790_000_000] as JSONObject
+        await core.tdlib.add(user: JSONBox(ada))
+        #expect(await core.translator.chatUser(Fixtures.privateChatId) == nil)
+        let listed = await core.translator.chatUserLoadingIfNeeded(Fixtures.privateChatId)
+        #expect(listed?.phoneNumber == "+15550001234" && listed?.status == .offline(wasOnlineAt: Date(timeIntervalSince1970: 1_790_000_000)))
+        #expect(listed?.bio == nil)
+        #expect(await core.tdlib.requests.filter { $0.object.type == "getUserFullInfo" }.isEmpty)
+
+        let fresh = try await Core()
+        await fresh.tdlib.add(user: JSONBox(ada))
+        let status = JSONBox([
+            "@type": "updateUserStatus", "user_id": Fixtures.adaId, "status": ["@type": "userStatusOnline", "expires": 1_790_000_300] as JSONObject,
+        ])
+        // A user TDLib has no private chat with is not looked up.
+        #expect(try await fresh.translator.translate(update: status).isEmpty)
+        _ = try await fresh.translator.translate(update: Fixtures.updateNewChat(Fixtures.privateChat(userId: Fixtures.adaId, title: "Ada Lovelace")))
+        let changed = try await fresh.translator.translate(update: status)
+        #expect(changed.count == 1)
+        #expect(await fresh.translator.chatUser(Fixtures.adaId)?.status == .online(expiresAt: Date(timeIntervalSince1970: 1_790_000_300)))
     }
 
     @Test func chatUpdatedWithChangesAndMemberCountCoalescing() async throws {

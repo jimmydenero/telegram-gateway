@@ -117,6 +117,13 @@ public actor Monitor {
             guard monitored[chatId] != nil else { return }
             try await refreshChat(chatId)
 
+        case .userChanged(let chatId):
+            guard monitored[chatId] != nil, var chat = try await store.chat(chatId) else { return }
+            if let state = await translator.state(chatId) { chat.state = state }
+            chat.user = await translator.chatUser(chatId)
+            let now = clock.now
+            try await eventLog.append(Event(type: .chatUpdated, occurredAt: now, recordedAt: now, chat: chat.summary, payload: .chat(chat, changes: ["user"])))
+
         case .foldersChanged(let infos):
             try await refreshFolders(infos)
 
@@ -222,6 +229,7 @@ public actor Monitor {
         }
         if previous.isMuted != state.isMuted {
             chat.state = state
+            chat.user = await translator.chatUser(chatId)
             let now = clock.now
             try await eventLog.append(Event(type: .chatUpdated, occurredAt: now, recordedAt: now, chat: chat.summary, payload: .chat(chat, changes: ["is_muted"])))
         }
