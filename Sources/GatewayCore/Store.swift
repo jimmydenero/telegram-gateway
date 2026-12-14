@@ -446,9 +446,17 @@ public actor Store {
     /// `withContacts: false` leaves out the events only the other person changing (no `contacts:read`).
     public func eventCount(since: Int64, types: Set<EventType>?, chatIds: Set<Int64>?, withContacts: Bool = true) throws -> Int64 {
         let total = try eventCount(since: since, types: types, chatIds: chatIds)
-        guard !withContacts, total > 0 else { return total }
-        let updates = try events(since: since, limit: Int(Int32.max), types: [.chatUpdated], chatIds: chatIds)
-        return total - Int64(updates.filter(\.isContactOnly).count)
+        // Only chat.updated can be contact-only, so nothing to leave out when the types exclude it.
+        guard !withContacts, total > 0, types == nil || types?.contains(.chatUpdated) == true else { return total }
+        if let chatIds, chatIds.isEmpty { return 0 }
+        var sql = "SELECT COUNT(*) FROM events WHERE seq > ? AND type = ? AND json_extract(payload, '$.payload.chat.changes') = '[\"user\"]'"
+        var arguments: [any DatabaseValueConvertible] = [since, EventType.chatUpdated.rawValue]
+        if let chatIds {
+            sql += " AND chat_id IN (\(chatIds.map { _ in "?" }.joined(separator: ",")))"
+            arguments.append(contentsOf: chatIds.sorted())
+        }
+        let contactOnly = try db.read { db in try Int64.fetchOne(db, sql: sql, arguments: StatementArguments(arguments)) ?? 0 }
+        return total - contactOnly
     }
 
     private func eventCount(since: Int64, types: Set<EventType>?, chatIds: Set<Int64>?) throws -> Int64 {

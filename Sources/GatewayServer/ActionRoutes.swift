@@ -36,8 +36,9 @@ extension AppRoutes {
     }
     func settings(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
         let account = try context.requireAccount()
-        let chat = try await account.sender.settings(jsonBody(request, context), chat: actionChat(context), as: context.requirePrincipal())
-        return json(["chat": chat.json(isMonitored: true)])
+        let principal = try context.requirePrincipal()
+        let chat = try await account.sender.settings(jsonBody(request, context), chat: actionChat(context), as: principal)
+        return json(["chat": chat.json(isMonitored: true, includeUser: principal.grant?.has(.contactsRead) ?? true)])
     }
     func markRead(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
         let account = try context.requireAccount()
@@ -51,11 +52,12 @@ extension AppRoutes {
         }
         let mentions = try ActionInput.bool(body, "mentions")
         let chat = try await account.reader.markRead(chat: actionChat(context), upTo: upTo, mentions: mentions, as: principal)
-        return json(["chat": chat.json(isMonitored: true)])
+        return json(["chat": chat.json(isMonitored: true, includeUser: principal.grant?.has(.contactsRead) ?? true)])
     }
     func startChat(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
         let account = try context.requireAccount()
-        let chat = try await account.sender.startChat(jsonBody(request, context), as: context.requirePrincipal(), store: account.store, monitor: account.monitor)
-        return json(["chat": chat.json(isMonitored: true)], status: .created)
+        let principal = try context.requirePrincipal()
+        let chat = try await account.sender.startChat(jsonBody(request, context), as: principal, store: account.store, monitor: account.monitor)
+        return json(["chat": chat.json(isMonitored: true, includeUser: principal.grant?.has(.contactsRead) ?? true)], status: .created)
     }
 }

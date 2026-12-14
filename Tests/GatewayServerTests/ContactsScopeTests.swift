@@ -77,4 +77,44 @@ import Testing
             #expect(chat.json["chat"]?["user"]?["phone_number"] == "+15550001234")
         }
     }
+
+    @Test func actionRoutesAnswerWithoutTheUserToo() async throws {
+        let app = try await appWithAda()
+        await ActionFixtures.install(app.tdlib)
+        var chat = Fixtures.privateChat(userId: Fixtures.adaId, title: "Ada Lovelace").object
+        chat["notification_settings"] = ["@type": "chatNotificationSettings", "use_default_mute_for": true, "mute_for": 0, "use_default_sound": true, "use_default_show_preview": true] as JSONObject
+        await app.tdlib.add(chat: JSONBox(chat))
+        let chats = GrantChats.list([Fixtures.privateChatId])
+        let (_, plain) = try await app.makeGrant(scopes: [.chatsManage], chats: chats)
+        let (_, contacts) = try await app.makeGrant(scopes: [.chatsManage, .contactsRead], chats: chats)
+        let path = "/v1/chats/\(Fixtures.privateChatId)"
+        try await app.application.test(.router) { client in
+            let without = try await client.call(.patch, path, token: plain, body: ["is_muted": false])
+            #expect(without.status == 200 && without.json["chat"]?["id"] == .id(Fixtures.privateChatId))
+            #expect(without.json["chat"]?["user"] == nil)
+            let with = try await client.call(.patch, path, token: contacts, body: ["is_muted": false])
+            #expect(with.json["chat"]?["user"]?["phone_number"] == "+15550001234")
+        }
+    }
+
+    @Test func pendingWebhookEventsLeaveOutWhatTheAppCannotReceive() async throws {
+        let app = try await appWithAda()
+        let chats = GrantChats.list([Fixtures.privateChatId])
+        let hook = "https://analytics.example.com/tgw/events"
+        let (plain, _) = try await app.makeGrant(scopes: [.chatsRead], chats: chats, webhook: hook)
+        let (messagesOnly, _) = try await app.makeGrant(scopes: [.messagesRead], chats: chats, webhook: hook)
+        let (contacts, _) = try await app.makeGrant(scopes: [.chatsRead, .contactsRead], chats: chats, webhook: hook)
+        _ = try await app.deps.translator.chatInfo(Fixtures.privateChatId)
+        await app.deps.monitor.handle(update: JSONBox([
+            "@type": "updateUserStatus", "user_id": Fixtures.adaId,
+            "status": ["@type": "userStatusOffline", "was_online": 1_790_000_100] as JSONObject,
+        ]))
+        func pending(_ grant: Grant) async throws -> Int64 {
+            let fresh = try #require(try await app.store.grant(grant.id))
+            return try await app.store.eventCount(since: fresh.webhook?.cursorSeq ?? 0, types: Grants.visibleEventTypes(scopes: fresh.scopes), chatIds: [Fixtures.privateChatId], withContacts: fresh.has(.contactsRead))
+        }
+        let withContacts = try await pending(contacts)
+        #expect(try await pending(plain) == withContacts - 1)
+        #expect(try await pending(messagesOnly) >= 0)
+    }
 }
