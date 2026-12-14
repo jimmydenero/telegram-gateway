@@ -1,4 +1,5 @@
 import Foundation
+import TDLibClient
 
 // The objects defined in docs/events.md and docs/api.md. Each is a plain Codable value (that
 // is how the store keeps it) with a `json` rendering that produces exactly the documented
