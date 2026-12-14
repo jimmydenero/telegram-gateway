@@ -574,6 +574,26 @@ new events only, and earlier ones are read with `GET /v1/events`.
 | `order` | Main-list position as a decimal string; higher comes first, `"0"` means absent from the main list. |
 | `is_archived` | Boolean; present in the archive list. |
 | `is_muted` | Boolean; chat notifications muted, including inherited notification-scope settings. |
+| `user` | Private chats only: the other person, as `{id, phone_number, status}`, plus `bio` and `groups_in_common` on a single read (below). Left out for groups and channels, and for a private chat the gateway hasn't read since it started. |
+
+**The other person of a private chat.** `user.phone_number` is `+` and digits, or `null` when
+they hide it from this account. `user.status` is what Telegram shows of when they were last
+online, or `null` when it shows nothing (they were never seen, or a bot):
+
+| `status.type` | Meaning |
+|---|---|
+| `online` | Online now. `expires_at`, when present, is when Telegram will count them offline unless they stay active. |
+| `offline` | Last seen at `was_online_at`. |
+| `recently`, `last_week`, `last_month` | The rounded answers Telegram gives for someone who hides the exact time. |
+
+Both come from TDLib's own cache (`getUser`), so listing chats asks Telegram nothing. A single
+read of a private chat, `GET /v1/chats/{chat_id}`, also carries `user.bio` (the empty string when
+they have none) and `user.groups_in_common` (how many groups this account shares with them): that
+read asks TDLib for the person's full profile (`getUserFullInfo`), which may be one request to
+Telegram, so the lists never include them. After a single read, later chat objects for the same
+chat carry them too, until the gateway restarts. Status changes arrive as `chat.updated` with
+`changes: ["user"]` ([events.md](events.md#chatupdated)). Reading a status never makes the
+account appear online.
 
 All chat endpoints (including `/v1/admin/chats`) return these fields. Older cached chats
 can carry `null` until TDLib supplies state. Read ids use the public message-id convention.

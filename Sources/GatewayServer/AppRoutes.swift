@@ -232,7 +232,14 @@ struct AppRoutes {
         }
         guard let chat = try await account.store.chat(chatId) else { throw APIError.chatNotGranted }
         let monitored = try await account.store.effectiveMonitoredChatIds().contains(chatId)
-        return json(["chat": await account.live(chat).json(isMonitored: monitored)])
+        var live = await account.live(chat)
+        // A single read of a private chat carries the other person's bio and groups in common
+        // (docs/api.md "The chat object"): one getUserFullInfo, which the list never makes. Left
+        // out while Telegram isn't connected.
+        if chat.type == .private, await account.telegram.isReady(), let user = await account.translator.userWithFullInfo(chatId) {
+            live.user = user
+        }
+        return json(["chat": live.json(isMonitored: monitored)])
     }
 
     // MARK: History & Search

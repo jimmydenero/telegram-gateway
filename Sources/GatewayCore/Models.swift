@@ -132,8 +132,90 @@ public struct ChatPhoto: Codable, Sendable, Equatable {
     }
 }
 
+/// What Telegram shows of when a user was last online (TDLib's `UserStatus`; docs/api.md "The
+/// chat object", `user.status`). `online` carries when it lapses, `offline` when they were last
+/// seen; the rest are the rounded answers Telegram gives when the user hides the exact time.
+public enum UserStatus: Codable, Sendable, Equatable {
+    case online(expiresAt: Date?)
+    case offline(wasOnlineAt: Date)
+    case recently
+    case lastWeek
+    case lastMonth
+
+    public var json: JSONValue {
+        switch self {
+        case .online(let expiresAt):
+            var object: JSONObjectValue = ["type": .string("online")]
+            if let expiresAt { object["expires_at"] = .date(expiresAt) }
+            return .object(object)
+        case .offline(let wasOnlineAt): return .object(["type": .string("offline"), "was_online_at": .date(wasOnlineAt)])
+        case .recently: return .object(["type": .string("recently")])
+        case .lastWeek: return .object(["type": .string("last_week")])
+        case .lastMonth: return .object(["type": .string("last_month")])
+        }
+    }
+
+    /// TDLib's `userStatus*` object; nil for `userStatusEmpty` (never seen, or a bot) and anything unknown.
+    public init?(tdlib status: JSONObject?) {
+        switch status?.type {
+        case "userStatusOnline":
+            self = .online(expiresAt: status?.int64("expires").flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil })
+        case "userStatusOffline":
+            guard let seen = status?.int64("was_online"), seen > 0 else { return nil }
+            self = .offline(wasOnlineAt: Date(timeIntervalSince1970: TimeInterval(seen)))
+        case "userStatusRecently": self = .recently
+        case "userStatusLastWeek": self = .lastWeek
+        case "userStatusLastMonth": self = .lastMonth
+        default: return nil
+        }
+    }
+
+    /// Whether a person would see a difference: an online user's extended expiry is not one.
+    public static func sameShown(_ a: UserStatus?, _ b: UserStatus?) -> Bool {
+        if case .online = a, case .online = b { return true }
+        return a == b
+    }
+}
+
+/// The other person of a private chat (docs/api.md "The chat object", `user`): from TDLib's own
+/// cache (`getUser`, no request to Telegram), and `bio` and `groupsInCommon` once a single read of
+/// the chat asked for its full info (`getUserFullInfo`). Kept in memory, never in the chats table.
+public struct ChatUser: Codable, Sendable, Equatable {
+    public var id: Int64
+    public var phoneNumber: String?
+    public var status: UserStatus?
+    public var bio: String?
+    public var groupsInCommon: Int?
+
+    public init(id: Int64, phoneNumber: String?, status: UserStatus?, bio: String? = nil, groupsInCommon: Int? = nil) {
+        self.id = id
+        self.phoneNumber = phoneNumber
+        self.status = status
+        self.bio = bio
+        self.groupsInCommon = groupsInCommon
+    }
+
+    /// TDLib's `user` object. The phone number is digits as Telegram gives it, with a leading `+`;
+    /// nil when the user hides it.
+    public init(id: Int64, tdlib user: JSONObject?) {
+        let digits = user?.string("phone_number").map { $0.hasPrefix("+") ? String($0.dropFirst()) : $0 } ?? ""
+        self.init(id: id, phoneNumber: digits.isEmpty ? nil : "+" + digits, status: UserStatus(tdlib: user?.object("status")))
+    }
+
+    public var json: JSONValue {
+        var object: JSONObjectValue = [
+            "id": .id(id),
+            "phone_number": .optional(phoneNumber),
+            "status": status?.json ?? .null,
+        ]
+        if let bio { object["bio"] = .string(bio) }
+        if let groupsInCommon { object["groups_in_common"] = .number(Double(groupsInCommon)) }
+        return .object(object)
+    }
+}
+
 /// The full chat object (docs/api.md "The chat object"). `isMonitored` is computed at read
-/// time and is not stored.
+/// time and is not stored, nor is `user`.
 public struct ChatInfo: Codable, Sendable, Equatable {
     public var id: Int64
     public var type: ChatType
@@ -142,8 +224,12 @@ public struct ChatInfo: Codable, Sendable, Equatable {
     public var memberCount: Int?
     public var photo: ChatPhoto?
     public var state: ChatState?
+    /// A private chat's other person; nil for groups and channels, and for a private chat not read
+    /// since the gateway started.
+    public var user: ChatUser?
 
-    public init(id: Int64, type: ChatType, title: String, username: String?, memberCount: Int?, photo: ChatPhoto?, state: ChatState? = nil) {
+    public init(id: Int64, type: ChatType, title: String, username: String?, memberCount: Int?, photo: ChatPhoto?, state: ChatState? = nil,
+                user: ChatUser? = nil) {
         self.id = id
         self.type = type
         self.title = title
@@ -151,6 +237,7 @@ public struct ChatInfo: Codable, Sendable, Equatable {
         self.memberCount = memberCount
         self.photo = photo
         self.state = state
+        self.user = user
     }
 
     public var summary: ChatSummary { ChatSummary(id: id, type: type, title: title, username: username, state: state) }
@@ -166,6 +253,7 @@ public struct ChatInfo: Codable, Sendable, Equatable {
             "photo": photo?.json ?? .null,
         ]
         for (key, value) in ChatState.fields(state) { object[key] = value }
+        if let user { object["user"] = user.json }
         return .object(object)
     }
 
