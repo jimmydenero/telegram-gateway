@@ -210,6 +210,23 @@ import Testing
 }
 
 @Suite struct MonitorTests {
+    @Test func unavailableExistingChatDoesNotBlockNewChats() async throws {
+        let core = try await Core()
+        // Simulate a restart with a previously monitored chat that TDLib can no longer resolve.
+        try await core.store.setMonitoredSet(MonitoredSet(chatIds: [404]), now: core.clock.now)
+        try await core.monitor.load()
+        let next = MonitoredSet(chatIds: [404, Fixtures.groupId])
+        try await core.monitor.setMonitoredSet(next)
+        #expect(try await core.store.effectiveMonitoredChatIds() == Set(next.chatIds))
+        let page = try await core.eventLog.page(since: 0, limit: 10)
+        #expect(page.events.map(\.type) == [.monitoringStarted])
+        #expect(page.events.first?.chat.id == Fixtures.groupId)
+        // A different unknown ID is still refused and leaves the existing subscriptions intact.
+        let invalid = MonitoredSet(chatIds: [404, 405])
+        #expect(await apiError { try await core.monitor.setMonitoredSet(invalid) }?.code == "chat_not_monitorable")
+        #expect(try await core.store.effectiveMonitoredChatIds() == Set(next.chatIds))
+    }
+
     @Test func monitoringChangesEmitStartedAndStopped() async throws {
         let core = try await Core()
         try await core.monitor.setMonitoredSet(MonitoredSet(chatIds: [Fixtures.channelId]))

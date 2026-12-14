@@ -639,9 +639,13 @@ the whole monitored set. Both arrays are required; empty arrays clear the set. T
 set is the union of the listed chats and every chat in the listed folders. The response is
 `200` with the same shape as `GET`.
 
+The gateway checks new chat IDs with Telegram. An explicitly monitored chat can stay on the
+list while unavailable, so it cannot prevent other chats from being added. Selecting a chat
+directly for the first time still requires validation even if a folder already includes it.
+
 | Condition | Response |
 |---|---|
-| An unknown chat, or a secret chat | `400 chat_not_monitorable` |
+| A newly selected unknown or secret chat | `400 chat_not_monitorable` |
 | A folder id the gateway has not seen from Telegram | `400 invalid_request` with `field: "folder_ids"` |
 | The gateway is not signed in (it needs Telegram to validate a chat) | `503 not_logged_in` |
 
