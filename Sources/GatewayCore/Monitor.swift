@@ -324,14 +324,17 @@ public actor Monitor {
 
     // MARK: Monitored set
 
-    /// Replaces the monitored set (`PUT /v1/admin/monitored-chats`): validates every chat and
+    /// Replaces the monitored set (`PUT /v1/admin/monitored-chats`): validates each added chat and
     /// folder, saves, and emits `monitoring.started` / `monitoring.stopped` for the difference.
     public func setMonitoredSet(_ set: MonitoredSet) async throws {
         let folders = try await store.folders()
         for folderId in set.folderIds where !folders.contains(where: { $0.id == folderId }) {
             throw APIError.invalidRequest("folder_ids", "unknown folder \(folderId)")
         }
-        for chatId in set.chatIds {
+        // A previously selected chat can be unavailable after a restart. Keeping its existing
+        // subscription must not block additions. Folder membership alone never exempts a new ID.
+        let existing = Set(try await store.monitoredSet().chatIds)
+        for chatId in set.chatIds where !existing.contains(chatId) {
             let info = try await translator.chatInfo(chatId)
             try await store.upsertChat(info, now: clock.now)
         }
