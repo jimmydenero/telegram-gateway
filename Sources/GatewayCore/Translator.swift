@@ -770,6 +770,12 @@ public actor Translator {
 
     // MARK: Chats and users
 
+    /// A creation receipt can precede getChat availability. Translate incoming
+    /// messages from its known identity without replacing a newer Telegram update.
+    func seedChatIfMissing(_ info: ChatInfo) {
+        if chatCache[info.id] == nil { chatCache[info.id] = info }
+    }
+
     /// The full chat object from TDLib's cache: `getChat`, then the type-specific object for
     /// username and member count. `refresh` bypasses the memo. Throws `chat_not_monitorable`
     /// for secret chats and for ids TDLib does not know.

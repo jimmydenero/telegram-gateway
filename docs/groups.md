@@ -51,7 +51,10 @@ the UUID in that account's SQLite store before sending one Telegram creation req
 A confirmed result persists with its subscription, including across daemon restarts.
 A replay returns HTTP 200 with `replayed: true`. The first success returns 201. Replaying
 does not restore monitoring the owner subsequently removed. If `refresh_pending` is true,
-the chat contains the confirmed id and requested title. Retry with that UUID to refresh it.
+the gateway still monitors the confirmed chat using its cached or requested title.
+Retry with that UUID to refresh it. A Telegram flood wait (HTTP 429) leaves the UUID bound
+to the same inputs. Retry with that UUID after the `Retry-After` delay. Earlier retries
+return the remaining delay without issuing another creation request.
 
 Check `invitation_outcome` separately. It can be `none`, `added`, `partial`, `failed` or
 `unknown`. The group exists even when nobody could be added. Each requested user has

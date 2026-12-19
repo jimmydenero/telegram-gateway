@@ -199,3 +199,62 @@ extension GroupRouteTests {
         #expect(!Grants.visibleEventTypes(scopes: [.chatsRead]).contains(.groupChanged))
     }
 }
+
+extension GroupRouteTests {
+    private static func acceptCreation(_ fake: FakeTDLib) async {
+        await fake.on("createNewBasicGroupChat") { _ in
+            ["@type": "createdBasicGroupChat", "chat_id": Fixtures.basicGroupChatId,
+             "failed_to_add_members": ["@type": "failedToAddMembers", "failed_to_add_members": [JSONObject]()] as JSONObject]
+        }
+    }
+
+    // protects: the first incoming message must be recorded even when Telegram cannot yet return the created chat.
+    @Test func monitorBeforeEnrichment() async throws {
+        let app = try await App()
+        await app.tdlib.setMe(userId: 11, displayName: "Casey")
+        await Self.acceptCreation(app.tdlib)
+        await app.tdlib.on("getChat") { _ in throw TDLibError(code: 404, message: "Not available yet") }
+        try await app.application.test(.router) { client in
+            let reply = try await client.call(.post, Self.root + "createGroup", token: App.adminToken, body: Self.creation)
+            #expect(reply.json["refresh_pending"] == true)
+            #expect(reply.json["chat"]?["is_monitored"] == true)
+        }
+        let chat = Fixtures.basicGroupChatId
+        #expect(await app.deps.monitor.monitoredChatIds == [chat])
+        #expect(try await app.store.chat(chat)?.title == "Family")
+        let message = Fixtures.message(chatId: chat, id: 42, sender: Fixtures.userSender(Fixtures.adaId),
+                                       content: Fixtures.textContent("Hello"))
+        await app.deps.monitor.handle(update: Fixtures.updateNewMessage(message))
+        let page = try await app.deps.eventLog.page(since: 0, limit: 10)
+        #expect(page.events.map(\.type) == [.monitoringStarted, .messageNew])
+        #expect(page.events.last?.messageId == 42)
+        #expect(page.events.last?.chatId == chat)
+    }
+
+    // protects: a definitive flood wait must allow one later creation without losing the original UUID binding.
+    @Test func retryAfterFloodWait() async throws {
+        let app = try await App()
+        await app.tdlib.setMe(userId: 11, displayName: "Casey")
+        await app.tdlib.on("createNewBasicGroupChat") { _ in throw TDLibError(code: 429, message: "FLOOD_WAIT_7") }
+        try await app.application.test(.router) { client in
+            let path = Self.root + "createGroup"
+            let first = try await client.call(.post, path, token: App.adminToken, body: Self.creation)
+            #expect(first.status == 429)
+            await Self.acceptCreation(app.tdlib)
+            var changed = try #require(Self.creation.objectValue)
+            changed["title"] = "Wrong group"
+            let conflict = try await client.call(.post, path, token: App.adminToken, body: .object(changed))
+            #expect(conflict.code == "group_request_conflict")
+            let early = try await client.call(.post, path, token: App.adminToken, body: Self.creation)
+            #expect(early.status == 429)
+            #expect(await app.tdlib.requests(ofType: "createNewBasicGroupChat").count == 1)
+            app.clock.advance(by: .seconds(7))
+            let created = try await client.call(.post, path, token: App.adminToken, body: Self.creation)
+            #expect(created.status == 201)
+            let replay = try await client.call(.post, path, token: App.adminToken, body: Self.creation)
+            #expect(replay.json["replayed"] == true)
+            #expect(replay.json["chat_id"] == .id(Fixtures.basicGroupChatId))
+        }
+        #expect(await app.tdlib.requests(ofType: "createNewBasicGroupChat").count == 2)
+    }
+}

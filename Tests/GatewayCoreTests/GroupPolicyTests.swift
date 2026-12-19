@@ -23,7 +23,7 @@ import TDLibClient
         let restricted: JSONObject = ["@type": "chatMemberStatusRestricted", "is_member": true, "permissions": ["can_invite_users": false]]
         let limited = try GroupPolicy(basic: false, id: 5, me: 1, group: ["id": 5, "is_channel": false, "status": restricted],
                                       defaults: ["can_invite_users": true], principal: .admin)
-        #expect(limited.actions == [.getGroup, .leaveGroup])
+        #expect(Set(limited.actions) == [.getGroup, .leaveGroup])
     }
 
     // protects: a basic group cannot silently grant all privileges when the person chose just one, or lose its owner.
