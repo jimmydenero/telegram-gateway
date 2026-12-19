@@ -431,7 +431,8 @@ or
 | Field | Rules |
 |---|---|
 | `chat_ids` or `folder_id` | Exactly one of the two. Every chat must be monitored (`400 chat_not_monitored`); the folder must be monitored (`400 folder_not_monitored`). The menu bar app starts monitoring a requested chat before it approves, so the user makes one decision. |
-| `scopes` | Optional. Defaults to the requested scopes and must be a subset of them (`400 scope_not_requested`). |
+| `scopes` | Required for requests containing [deletion permissions](grants.md#deletion-permissions), otherwise defaults to the requested scopes. Must be a subset of them (`400 scope_not_requested`). |
+| `confirm_deletion_scopes` | Must be `true` when approving any deletion scope. Older clients that echo unknown scopes cannot grant them accidentally. |
 
 The response is `200` with the grant object. It contains no token: the token goes only to
 the app, through polling. A request that is no longer pending answers `409 already_resolved`.
@@ -1055,9 +1056,8 @@ chat, shows "typing…" or makes the account appear online. Reacting and voting 
 Messages and chats come back in the [message object](events.md#message-object) and
 [chat object](#the-chat-object) formats. Ids are strings, as everywhere in the API.
 
-**Results reach the event stream the normal way, once each.** A response never adds an event
-of its own. The change arrives from Telegram and becomes the ordinary event: a forwarded
-message is a `message.new`, an edit `message.edited`, a deletion `message.deleted`, a reaction
+**Event delivery.** Confirmed deletions use the [reconciliation rules below](#delete). Other changes arrive as Telegram updates. A forwarded
+message is a `message.new`, an edit `message.edited`, a reaction
 `message.reactions`, a vote `poll.updated`, and a pin, archive or mute `chat.position` or
 `chat.updated` ([events.md](events.md)). Telegram may send the same change twice; the gateway
 records it once.
@@ -1854,7 +1854,7 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 |---|---|
 | Showing "typing…", joining or leaving groups and channels, appearing online | Not possible. Marking as read is possible only [on request](#marking-as-read), with `messages:mark_read`. |
 | Sending several files as one album, scheduling messages, sending into a forum topic | Not supported; each file is its own message. |
-| Editing or deleting other people's messages, even as a group admin | Not possible; only the account's own messages. |
+| Editing another person’s message | Only the account’s own messages can be edited. See [Delete](#delete) for received-message permissions. |
 | Reaching the API from another machine | The gateway listens on `127.0.0.1` only. An app on another machine receives events through a [webhook](#webhooks); the WebSocket, history and media endpoints are reachable only from the Mac that runs the gateway. The one exception is a Volgenic server the user linked with `tgw link add`: the gateway dials it and carries its requests ([link.md](link.md)). |
 | Calling the API from a web page | No CORS headers, and the WebSocket needs an `Authorization` header, which browsers cannot set. |
 | Secret chats | They cannot be monitored and never appear. |

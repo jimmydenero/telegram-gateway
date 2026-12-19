@@ -185,7 +185,12 @@ struct AdminRoutes {
         case (nil, let folder?): chats = .folder(id: folder)
         default: throw APIError.invalidRequest("chat_ids", "exactly one of chat_ids or folder_id is required")
         }
-        let grant = try await account.accessRequests.approve(id, .init(chats: chats, scopes: try body.scopes("scopes", required: false)))
+        let scopes = try body.scopes("scopes", required: false)
+        // Old clients preselect even unknown permissions and echo the whole list.
+        if scopes?.contains(where: \.isDeletion) == true, body["confirm_deletion_scopes"] != true {
+            throw APIError.invalidRequest("confirm_deletion_scopes", "explicit approval of deletion permissions required")
+        }
+        let grant = try await account.accessRequests.approve(id, .init(chats: chats, scopes: scopes))
         await account.dispatcher?.syncLoops()
         return json(try await account.grants.json(grant))
     }

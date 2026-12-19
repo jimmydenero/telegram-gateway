@@ -769,7 +769,7 @@ public enum Scope: String, Codable, Sendable, CaseIterable, Comparable {
     case deleteMultiple = "messages:delete_multiple"
     case deleteBoth = "deletion:both"
 
-    var isDeletion: Bool {
+    public var isDeletion: Bool {
         switch self {
         case .historyClear, .chatsDelete, .deleteIncoming, .deleteOutgoing, .deleteMultiple, .deleteBoth: true
         default: false

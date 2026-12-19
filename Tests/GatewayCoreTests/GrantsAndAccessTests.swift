@@ -53,6 +53,7 @@ import Testing
         #expect(json["chats"]?["folder_id"] == "3")
     }
 
+    // protects: a subscriber must see removals only with permission to read message events
     @Test func scopeGatingAndVisibleTypes() async throws {
         let core = try await Core()
         let (grant, _) = try await core.makeGrant(scopes: [.messagesRead])
@@ -63,7 +64,7 @@ import Testing
         #expect(error?.details["required"] == "history:read")
         #expect(error?.details["granted"] == ["messages:read"])
         try await core.grants.require(.historyRead, .admin)
-        #expect(await core.grants.visibleEventTypes(principal) == [.messageNew, .messageEdited, .messageDeleted, .messageReactions, .pollUpdated])
+        #expect(await core.grants.visibleEventTypes(principal) == [.messageNew, .messageEdited, .messageDeleted, .historyCleared, .messageReactions, .pollUpdated])
         #expect(await core.grants.visibleEventTypes(.admin) == nil)
         #expect(Grants.visibleEventTypes(scopes: [.mediaRead]).isEmpty)
     }

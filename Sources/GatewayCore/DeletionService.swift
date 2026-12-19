@@ -163,10 +163,11 @@ public actor DeletionService {
         case "chatTypeSupergroup": type = peer.bool("is_channel") == false ? .supergroup : .channel
         default: throw DeletionSnapshot.unsupported
         }
+        let rights = try DeletionRights(chat)
         guard let last = chat.object("last_message"), let id = last.int64("id"), id > 0,
               last.int64("chat_id") == target.chat, MessageId.toInternal(MessageId.toPublic(id)) == id,
               await monitor.historyRevision(target.chat) == revision else { throw DeletionSnapshot.stale }
         return DeletionSnapshot(user: user, type: type, last: id, lastEdit: last.int("edit_date") ?? 0,
-                                revision: revision, rights: try DeletionRights(chat), items: items)
+                                revision: revision, rights: rights, items: items)
     }
 }

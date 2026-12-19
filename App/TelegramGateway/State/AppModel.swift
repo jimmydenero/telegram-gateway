@@ -1181,14 +1181,14 @@ final class AppModel {
         selectedApp = requests.first.map { .request($0.requestId) } ?? grants.first.map { .grant($0.id) }
     }
 
-    /// Opens the approval screen with the request's chats and permissions pre-ticked.
+    /// Opens the approval screen with deletion permissions off until explicitly selected.
     func beginApproval(_ request: AccessRequest) {
         let requested = request.requestedChats.chatIds
         let monitoredIds = chats.filter(\.isMonitored).map(\.id)
         approval = ApprovalDraft(
             request: request,
             chatIds: Set(requested.isEmpty ? monitoredIds : requested),
-            scopes: Set(request.scopes))
+            scopes: Set(request.scopes).subtracting(Permission.deletion))
         accessError = nil
     }
 

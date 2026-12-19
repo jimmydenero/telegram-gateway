@@ -69,7 +69,8 @@ event log or delivered.](images/grants.png)
 | Download photos and files from messages in granted chats, if it holds `media:read`. | Download a file that belongs to a chat outside its grant, even with the file's id. |
 | Learn the titles, usernames and member counts of its granted chats, if it holds `chats:read`. | List the user's chats, or find out whether a chat it was not granted exists. |
 | Ask for access again, or for more. | Approve itself, widen its own grant, or see other apps' grants. |
-| Send messages and files as the user, forward messages, edit the user's own messages, react and vote in polls, in chats that are both granted to it and monitored, if it holds `messages:send`. | Do any of that in another chat, or edit or delete someone else's message. |
+| Send messages and files as the user, forward messages, edit the user's own messages, react and vote in polls, in chats that are both granted to it and monitored, if it holds `messages:send`. | Do any of that in another chat, or edit someone else’s message. |
+| [Delete with confirmation](api.md#delete) and the separately approved permissions. | Use sending or chat management permission to delete. |
 | Pin, archive and mute its granted chats, and look up a chat by username or phone number, if it holds `chats:manage`. | Add a chat to its grant by looking it up: a chat found that way must already be granted. |
 | Mark its granted chats read as the user when a person using it read them, if it holds `messages:mark_read`. The senders then see read receipts. | Mark any other chat read. |
 | | Make the account appear online, show "typing…", join or leave groups and channels, or act on the account in any other way. |
@@ -199,17 +200,15 @@ Can read
   [x] Chat names and details   Titles, usernames and member counts
 
 Can act as you
-  [x] Send and react           Sends messages and files as you, forwards, edits and
-                               deletes what you sent, reacts and votes; people see it as you
+  [x] Send and react           Sends messages and files as you, forwards, edits
+                               what you sent, reacts and votes
   [x] Mark as read             Mark messages read as you: senders see read receipts
 
 2 chats · 4 permissions                          [ Cancel ]   [ Approve ]
 ```
 
-**Can act as you** appears only when the app asked for `messages:send`, `messages:mark_read`
-or `chats:manage` ("Manage chats: pins, archives and mutes these chats, and finds chats by
-username or phone number"). Each is ticked like the other permissions the app asked for, and kept apart from
-them so that it is never mistaken for one more kind of reading. Unticking one gives the app
+**Can act as you** appears only when the app asked for `messages:send`, `messages:mark_read`, `chats:manage` or [deletion permissions](#deletion-permissions).
+Deletion permissions start unchecked. Other requested permissions start checked. Unticking one gives the app
 everything else it asked for, without it. This wording is in the menu bar app's source but
 the app has not been built or run with it.
 
@@ -367,4 +366,4 @@ additional permissions are independent. Each applies only to that grant's effect
 
 No existing grant gains any of these permissions. For a request containing any of them,
 the approval must explicitly list the approved scopes, even when approving a smaller set.
-Use `tgw requests approve` with the approved list after `--scopes`. An omitted list fails closed.
+Use `tgw requests approve` with the approved list after `--scopes`. An omitted list fails closed. The updated CLI and menu bar app also include `confirm_deletion_scopes: true` when the person selects a deletion scope.

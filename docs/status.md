@@ -25,11 +25,14 @@ limitations below should inform deployment decisions.
   Tested with `FakeTDLib` fixtures only; unverified against a live Telegram account.
 
 - **Actions**, new: sending formatted text and files (photos, videos, round video notes,
-  documents, voice notes, audio, animations, stickers), forwarding, editing and deleting the account's own
+  documents, voice notes, audio, animations, stickers), forwarding and editing the account's own
   messages, reactions, poll votes, pinning, archiving and muting chats, and starting a chat
   by username or phone number ([api.md](api.md#message-and-chat-actions)). Each works from
   the library, `tgw`, the HTTP API and the link to Volgenic, and all go through
   `MessageSender`'s checks. Tested with the scripted stand-in for TDLib only; see below.
+
+- **Deletion** uses a [separate preview and confirmation](api.md#delete) for clearing history,
+  removing private chats and deleting received or sent messages. Verified with synthetic fixtures only.
 
 - **Replies**, new: a send takes `reply_to_message_id` and goes out as a native reply, after
   the gateway has checked with `getMessage` that the message replied to exists

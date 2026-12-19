@@ -15,8 +15,11 @@ enum Tone: Equatable, Sendable {
 
 /// A **scope** (docs/grants.md) in plain words. The identifier appears only as a tooltip.
 enum Permission {
+    static let deletion = ["history:clear", "chats:delete", "messages:delete_incoming",
+                           "messages:delete_outgoing", "messages:delete_multiple", "deletion:both"]
+
     /// Canonical display order, whatever order the API returned.
-    static let order = ["messages:read", "history:read", "media:read", "chats:read", "contacts:read", "messages:send", "messages:mark_read", "chats:manage"]
+    static let order = ["messages:read", "history:read", "media:read", "chats:read", "contacts:read", "messages:send", "messages:mark_read", "chats:manage"] + deletion
 
     /// "New messages"
     static func name(_ scope: String) -> String {
@@ -29,6 +32,12 @@ enum Permission {
         case "messages:send": "Send and react"
         case "messages:mark_read": "Mark as read"
         case "chats:manage": "Manage chats"
+        case "history:clear": "Clear history"
+        case "chats:delete": "Delete private chats"
+        case "messages:delete_incoming": "Delete received messages"
+        case "messages:delete_outgoing": "Delete sent messages"
+        case "messages:delete_multiple": "Delete several messages"
+        case "deletion:both": "Delete for both people"
         default: scope
         }
     }
@@ -41,9 +50,15 @@ enum Permission {
         case "media:read": "Download what is attached to those messages"
         case "chats:read": "Titles, usernames and member counts"
         case "contacts:read": "The phone number, online or last seen, bio and shared groups of the other person in your private chats"
-        case "messages:send": "Sends messages and files as you, forwards, edits and deletes what you sent, reacts and votes; people see it as you"
+        case "messages:send": "Sends messages and files as you, forwards, edits what you sent, reacts and votes"
         case "messages:mark_read": "Mark messages read as you: senders see read receipts"
         case "chats:manage": "Pins, archives and mutes these chats, and finds chats by username or phone number"
+        case "history:clear": "Erases Telegram history and keeps the chat"
+        case "chats:delete": "Erases private chat history and removes the conversation from your list"
+        case "messages:delete_incoming": "Deletes selected messages you received"
+        case "messages:delete_outgoing": "Deletes selected messages you sent"
+        case "messages:delete_multiple": "Deletes several permitted messages in one selection"
+        case "deletion:both": "Extends permitted deletions to the other person’s copy in private chats"
         default: "Not known to this version of the app"
         }
     }
@@ -58,7 +73,7 @@ enum Permission {
 
     /// The permissions that act as the user instead of reading. Shown apart, under
     /// "Can act as you", so they are never mistaken for more kinds of reading.
-    static let actions = ["messages:send", "messages:mark_read", "chats:manage"]
+    static let actions = ["messages:send", "messages:mark_read", "chats:manage"] + deletion
 
     /// The reading permissions among `scopes`, in display order.
     static func reading(_ scopes: [String]) -> [String] {

@@ -566,20 +566,21 @@ struct AppModelTests {
         #expect(model.monitored?.chatIds.contains("-1003333333333") != true)
     }
 
+    // protects: approving ordinary access cannot silently extend it to irreversible deletions
     @Test("A request for any chats offers every monitored chat")
     func approveAny() async throws {
         let model = AppModel.preview(.loggedInQuiet)
         await model.refresh()
         await model.loadChats()
         let request = AccessRequest(
-            requestId: "req_any", status: .pending, name: "Anything", description: "d", scopes: ["messages:read", "messages:send"],
+            requestId: "req_any", status: .pending, name: "Anything", description: "d", scopes: ["messages:read", "messages:send"] + Permission.deletion,
             requestedChats: .any, requestedChatsStatus: nil, webhookUrl: nil, createdAt: Date(), expiresAt: Date().addingTimeInterval(900))
         model.beginApproval(request)
         let draft = try #require(model.approval)
         #expect(draft.chatIds.count == 3)
         #expect(model.approvalChatIds(draft).count == 3)
         #expect(model.otherMonitoredCount(draft) == 0)
-        // Sending is pre-ticked like every permission asked for; the owner can untick it.
+        // Deletion permissions require an explicit selection.
         #expect(draft.scopes == ["messages:read", "messages:send"])
     }
 

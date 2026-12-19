@@ -1,0 +1,162 @@
+import Foundation
+import Synchronization
+@testable import GatewayCore
+import GatewayTestSupport
+import TDLibClient
+import Testing
+
+@Suite struct DeletionTests {
+    let chat = Fixtures.privateChatId
+    let clear: JSONObjectValue = ["operation": "clearHistory", "scope": "self"]
+    let batch: JSONObjectValue = ["operation": "deleteMessages", "message_ids": ["13", "11"], "scope": "self"]
+
+    func setup() async throws -> (Core, DeletionService) {
+        let core = try await Core()
+        await DeletionFixtures.install(core.tdlib)
+        try await core.monitor.setMonitoredSet(MonitoredSet(chatIds: [chat]))
+        let sender = MessageSender(grants: core.grants, translator: core.translator,
+            telegram: FakeTelegram(tdlib: core.tdlib), rateLimiter: RateLimiter(clock: core.clock), clock: core.clock)
+        return (core, DeletionService(account: "default", sender: sender, monitor: core.monitor))
+    }
+
+    func confirmed(_ service: DeletionService, _ body: JSONObjectValue, as principal: Principal = .admin) async throws -> JSONObjectValue {
+        let preview = try await service.getDeletionOptions(body, chat: chat, as: principal)
+        var request = body
+        request["confirmation"] = .string(try #require(preview["confirmation"]?.stringValue))
+        return request
+    }
+
+    // protects: even permissive provider flags cannot turn a group clear into removal or moderation
+    @Test(arguments: [ChatType.basicGroup, .supergroup, .channel])
+    func groupLimits(_ type: ChatType) throws {
+        let rights = try DeletionRights(["can_be_deleted_only_for_self": true, "can_be_deleted_for_all_users": true])
+        let snapshot = DeletionSnapshot(user: 1, type: type, last: 5, lastEdit: 0, revision: 0, rights: rights, items: [])
+        for scope in ["self", "both"] {
+            let deletion = try DeletionTarget(["operation": "deleteChat", "scope": .string(scope)], chat: -10)
+            #expect(!snapshot.permits(deletion))
+        }
+        let both = try DeletionTarget(["operation": "clearHistory", "scope": "both"], chat: -10)
+        #expect(!snapshot.permits(both))
+    }
+
+    // protects: a mixed selection requires both directions and bulk authority, and never silently drops an ineligible ID
+    @Test func batchRights() async throws {
+        let (core, service) = try await setup()
+        let (grant, _) = try await core.makeGrant(scopes: [.historyRead, .messagesSend, .chatsManage], chats: .list([chat]))
+        let denied = try await service.getDeletionOptions(batch, chat: chat, as: .app(grant))
+        #expect(denied["missing_scopes"] == ["messages:delete_incoming", "messages:delete_multiple", "messages:delete_outgoing"])
+        #expect(denied["confirmation"] == nil)
+        var both = batch
+        both["scope"] = "both"
+        let preview = try await service.getDeletionOptions(both, chat: chat, as: .admin)
+        #expect(preview["allowed"] == false && preview["confirmation"] == nil)
+        #expect(preview["messages"]?[0]?["rights"]?["both"] == true)
+        #expect(preview["messages"]?[1]?["rights"]?["both"] == false)
+        #expect(await core.tdlib.requests(ofType: "deleteMessages").isEmpty)
+    }
+
+    // protects: stale, expired or cross-login confirmations never wipe newer or unrelated history
+    @Test(arguments: ["latest", "intervening", "expired", "login", "revoked", "scope", "unsupported"])
+    func invalidated(_ reason: String) async throws {
+        let (core, service) = try await setup()
+        let (grant, _) = try await core.makeGrant(scopes: [.historyRead, .historyClear, .deleteBoth], chats: .list([chat]))
+        var request = try await confirmed(service, clear, as: .app(grant))
+        switch reason {
+        case "latest": await core.tdlib.add(chat: DeletionFixtures.chat(last: 15))
+        case "intervening": await core.monitor.handle(update: Fixtures.updateDeleteMessages(chatId: chat, ids: [10], permanent: true, fromCache: false))
+        case "expired": core.clock.advance(by: .seconds(120))
+        case "login": await core.tdlib.setMe(userId: 999, displayName: "Another")
+        case "revoked": try await core.grants.revoke(grant.id)
+        case "scope": request["scope"] = "both"
+        default: await core.tdlib.add(chat: Fixtures.privateChat(userId: chat, title: "Old client"))
+        }
+        let error = await apiError { try await service.clearHistory(request, chat: chat, as: .app(grant)) }
+        if reason == "unsupported" { #expect(error?.code == "deletion_unsupported") }
+        #expect(await core.tdlib.requests(ofType: "deleteChatHistory").isEmpty)
+    }
+
+    // protects: refusal and uncertain results leave local history untouched and cannot be replayed
+    @Test(arguments: [false, true])
+    func failedAcknowledgement(_ refused: Bool) async throws {
+        let (core, service) = try await setup()
+        let request = try await confirmed(service, clear)
+        let head = try await core.eventLog.headSeq()
+        await core.tdlib.on("deleteChatHistory") { _ in
+            if refused { throw TDLibError(code: 400, message: "denied") }
+            return ["@type": "unexpected"]
+        }
+        let error = await apiError { try await service.clearHistory(request, chat: chat, as: .admin) }
+        #expect(error?.code == (refused ? "deletion_refused" : "deletion_unknown"))
+        _ = await apiError { try await service.clearHistory(request, chat: chat, as: .admin) }
+        #expect(await core.tdlib.requests(ofType: "deleteChatHistory").count == 1)
+        #expect(try await core.eventLog.headSeq() == head)
+        #expect(try await core.store.chat(chat)?.state?.unreadCount == 1)
+    }
+
+    // protects: self-only deletion and the event invalidate exactly the selected IDs once, preserving neighboring history
+    @Test func selectedOnly() async throws {
+        let (core, service) = try await setup()
+        let request = try await confirmed(service, batch)
+        let result = try await service.deleteMessages(request, chat: chat, as: .admin)
+        #expect(result["outcome"] == "acknowledged")
+        let sent = try #require(await core.tdlib.requests(ofType: "deleteMessages").first)
+        #expect(sent.object.bool("revoke") == false)
+        #expect(sent.object["message_ids"] as? [Int64] == [11, 13].map(MessageId.toInternal))
+        await core.monitor.handle(update: Fixtures.updateDeleteMessages(chatId: chat, ids: [11, 13], permanent: true, fromCache: false))
+        let events = try await core.store.events(since: 0, limit: 10, types: [.messageDeleted, .historyCleared], chatIds: nil)
+        #expect(events.map { $0.json()["message_ids"] } == [["11", "13"]])
+        let history = try await core.tdlib.request("getChatHistory", ["chat_id": chat, "limit": 10])
+        let remaining = history.object.array("messages")?.compactMap { ($0 as? JSONObject)?.int64("id") }
+        #expect(remaining == [14, 12].map(MessageId.toInternal))
+        let forbidden = ["deleteChatHistory", "deleteChat", "leaveChat", "sendMessage", "openChat", "viewMessages", "readAllChatMentions", "sendChatAction"]
+        #expect(await core.tdlib.requests.allSatisfy { !forbidden.contains($0.object.type ?? "") })
+    }
+
+    // protects: removing a private conversation and clearing it submit different flags and bounded events
+    @Test(arguments: [false, true], [false, true])
+    func history(_ remove: Bool, _ both: Bool) async throws {
+        let (core, service) = try await setup()
+        let request = try await confirmed(service, ["operation": remove ? "deleteChat" : "clearHistory", "scope": both ? "both" : "self"])
+        if remove { _ = try await service.deleteChat(request, chat: chat, as: .admin) }
+        else { _ = try await service.clearHistory(request, chat: chat, as: .admin) }
+        let sent = try #require(await core.tdlib.requests(ofType: "deleteChatHistory").first)
+        #expect(sent.object.bool("remove_from_chat_list") == remove)
+        #expect(sent.object.bool("revoke") == both)
+        #expect(try await core.store.chat(chat)?.state?.unreadCount == 0)
+        let events = try await core.store.events(since: 0, limit: 10, types: [.historyCleared], chatIds: [chat])
+        #expect(events.count == 1)
+        #expect(events.first?.json()["through_message_id"] == "14")
+        #expect(events.first?.json()["removed_from_list"] == .bool(remove))
+        #expect(try await core.store.cursor(chatId: chat) == MessageId.toInternal(14))
+    }
+
+    // protects: a local failure after acknowledgement must not trigger a second deletion
+    @Test func partialAfterAcknowledgement() async throws {
+        let (core, service) = try await setup()
+        let request = try await confirmed(service, clear)
+        final class State: Sendable { let acknowledged = Mutex(false) }
+        let state = State()
+        await core.tdlib.on("deleteChatHistory") { _ in
+            state.acknowledged.withLock { $0 = true }
+            return ["@type": "ok"]
+        }
+        await core.tdlib.on("getChat") { _ in
+            if state.acknowledged.withLock({ $0 }) { throw TDLibError.closed }
+            return DeletionFixtures.chat().object
+        }
+        let response = try await service.clearHistory(request, chat: chat, as: .admin)
+        #expect(response["acknowledged"] == true && response["outcome"] == "partial")
+        _ = await apiError { try await service.clearHistory(request, chat: chat, as: .admin) }
+        #expect(await core.tdlib.requests(ofType: "deleteChatHistory").count == 1)
+    }
+
+    // protects: approving an ordinary request cannot implicitly grant conversation removal
+    @Test func explicitGrant() async throws {
+        let (core, _) = try await setup()
+        let request = try await core.accessRequests.create(.init(name: "Client", description: "History",
+            scopes: [.historyRead, .chatsDelete], requestedChats: [chat], webhookUrl: nil))
+        _ = await apiError { try await core.accessRequests.approve(request.id, .init(chats: .list([chat]))) }
+        let grant = try await core.accessRequests.approve(request.id, .init(chats: .list([chat]), scopes: [.historyRead]))
+        #expect(!grant.has(.chatsDelete))
+    }
+}
