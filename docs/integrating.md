@@ -245,7 +245,7 @@ jitter keeps them from all returning at once.
 |---|---|---|
 | `4499` | Your grant was revoked while you were connected. | Stop, and tell a person. Only the user can restore access. |
 | `4401` | The token is missing, invalid or revoked. An error frame names which. | Stop. Reconnecting cannot succeed. |
-| `4403` | Your grant has neither `messages:read` nor `chats:read`. | Stop. There is nothing to stream. |
+| `4403` | Your grant has no event permission (`messages:read`, `chats:read` or `groups:read`). | Stop. There is nothing to stream. |
 | `4400` | Your query string is invalid. An error frame says why. | Stop, and fix the request. |
 | `4409` | Too many connections for this token (the limit is 4). | Stop. Your app is leaking connections. |
 | `4410` | The events after your `since` were pruned. | Move your cursor to `oldest_seq - 1`, then reconnect. |
@@ -404,7 +404,7 @@ const DEAD_AFTER_MS = 90_000; // 01:30 without any frame
 const STOP_CODES: Record<number, string> = {
   4400: "the query string is invalid",
   4401: "the token is missing, invalid or revoked",
-  4403: "the grant has neither messages:read nor chats:read",
+  4403: "the grant has no event permissions",
   4409: "too many connections for this token",
   4499: "the grant was revoked",
 };

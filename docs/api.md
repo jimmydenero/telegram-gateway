@@ -804,7 +804,7 @@ these codes:
 | `1008` | `slow_consumer`: more than 10 000 events behind. | yes | Yes, with `since`. |
 | `4400` | The query string is invalid (`since`, `types` or `chat_id`). | yes, `invalid_request` | No: fix the request. |
 | `4401` | The token is missing, invalid or revoked. | yes: `missing_token`, `invalid_token` or `token_revoked` | No. |
-| `4403` | The grant has neither `messages:read` nor `chats:read`, so there is nothing to stream. | no | No. |
+| `4403` | The grant has no event permission (`messages:read`, `chats:read` or `groups:read`), so there is nothing to stream. | no | No. |
 | `4409` | Too many connections for this token (the limit is 4). | no | Only after closing another connection. |
 | `4410` | `history_pruned` ([Retention](#retention)). | yes, with `details.oldest_seq` | Yes, with `since = oldest_seq - 1`. |
 | `4429` | The token's request budget (600 per minute) is used up. | yes, `rate_limited` | Yes, after `details.retry_after` seconds. |
@@ -1802,8 +1802,8 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 | app | POST | `/v1/me/webhook/resume` | any | Resume a paused webhook |
 | app | GET | `/v1/chats` | `chats:read` | Granted chats |
 | app | GET | `/v1/chats/{chat_id}` | `chats:read` | One chat |
-| app | GET | `/v1/events` | `messages:read` or `chats:read` | Paged backlog |
-| app | GET | `/v1/events/stream` | `messages:read` or `chats:read` | WebSocket stream |
+| app | GET | `/v1/events` | `messages:read`, `chats:read` or `groups:read` | Paged backlog |
+| app | GET | `/v1/events/stream` | `messages:read`, `chats:read` or `groups:read` | WebSocket stream |
 | app | GET | `/v1/chats/{chat_id}/messages` | `history:read` | History from Telegram (backward paging or `around` context) |
 | app | GET | `/v1/messages/search` | `history:read` | Full-text message search (global across visible chats or per chat) |
 | app | POST | `/v1/chats/{chat_id}/messages` | `messages:send` | Send text or a file as the user |

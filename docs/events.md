@@ -587,7 +587,9 @@ the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.
 
 ### `group.changed`
 
-This event requires `groups:read` and a monitored, granted chat. It carries only the standard
+This event requires `groups:read` and a monitored, granted chat. That scope alone permits
+a WebSocket connection. Changes to roster access or hidden membership trigger this event
+even when the title and member count stay the same. It carries only the standard
 envelope and chat summary. Discard cached membership and controls for that account and chat,
 then call `getGroup` when needed. Telegram may send several changes together, repeat them or
 omit an individual member update. Refresh when opening the group too. The gateway also issues
