@@ -614,6 +614,7 @@ public enum EventType: String, Codable, Sendable, CaseIterable {
     case messageNew = "message.new"
     case messageEdited = "message.edited"
     case messageDeleted = "message.deleted"
+    case historyCleared = "history.cleared"
     case chatUpdated = "chat.updated"
     case monitoringStarted = "monitoring.started"
     case monitoringStopped = "monitoring.stopped"
@@ -625,7 +626,7 @@ public enum EventType: String, Codable, Sendable, CaseIterable {
     /// The scope a grant needs to receive this type (docs/events.md "Event types").
     public var requiredScope: Scope {
         switch self {
-        case .messageNew, .messageEdited, .messageDeleted, .messageReactions, .pollUpdated: .messagesRead
+        case .messageNew, .messageEdited, .messageDeleted, .historyCleared, .messageReactions, .pollUpdated: .messagesRead
         case .chatUpdated, .monitoringStarted, .monitoringStopped, .chatRead, .chatPosition: .chatsRead
         }
     }
@@ -656,6 +657,7 @@ public struct MonitoringInfo: Codable, Sendable, Equatable {
 public enum EventPayload: Codable, Sendable, Equatable {
     case message(Message)
     case messageIds([Int64])
+    case history(through: Int64, removed: Bool)
     case chat(ChatInfo, changes: [String])
     case monitoring(MonitoringInfo)
     /// `chat.read` and `chat.position`: the state after the change.
@@ -715,6 +717,10 @@ public struct Event: Codable, Sendable, Equatable {
         case .message(let message):
             object["chat"] = chat.json
             object["message"] = message.json
+        case .history(let through, let removed):
+            object["chat"] = chat.json
+            object["through_message_id"] = .id(through)
+            object["removed_from_list"] = .bool(removed)
         case .messageIds(let ids):
             object["chat"] = chat.json
             object["message_ids"] = .array(ids.map { .id($0) })

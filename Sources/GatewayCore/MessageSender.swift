@@ -3,7 +3,7 @@ import TDLibClient
 
 /// Sends messages for the `messages:send` scope and for the owner's `tgw send`
 /// (docs/api.md "Sending messages"). The one place in the gateway that calls `sendMessage`,
-/// and, in MessageActions.swift, the one that forwards, edits, deletes, reacts, votes and
+/// and, in MessageActions.swift, the one that forwards, edits, reacts, votes and
 /// changes chat settings (docs/api.md "Message and chat actions").
 ///
 /// TDLib answers `sendMessage` at once with a temporary copy of the message (a local id and a

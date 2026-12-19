@@ -27,6 +27,7 @@ public enum GatewayServer {
         let scoped = router.group("/v1/accounts/:account_id")
             .add(middleware: AuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter, scoped: true))
         AppRoutes(deps: deps).register(on: scoped)
+        AppRoutes(deps: deps).registerDeletion(on: scoped)
         let scopedAdmin = scoped.group("/admin").add(middleware: AdminOnlyMiddleware())
         AdminRoutes(deps: deps).registerAccountScoped(on: scopedAdmin)
         let scopedAuth = scoped.group("/auth").add(middleware: AdminOnlyMiddleware())

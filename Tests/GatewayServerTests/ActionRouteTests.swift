@@ -9,6 +9,7 @@ import TDLibClient
 import Testing
 
 @Suite struct ActionRouteTests {
+    // protects: legacy send grants cannot bypass deletion confirmation
     @Test func routesUseActionActorAndGatewayObjects() async throws {
         let app = try await App()
         try await app.monitorDefaults()
@@ -21,7 +22,8 @@ import Testing
             let edit = try await client.call(.patch, path + "/messages/1530", token: token, body: ["text": "edited"])
             #expect(edit.status == 200 && edit.json["message"]?["id"] == "1530")
             let delete = try await client.call(.delete, path + "/messages", token: token, body: ["message_ids": ["1530"], "for_everyone": true])
-            #expect(delete.status == 204)
+            #expect(delete.status >= 400)
+            #expect(await app.tdlib.requests(ofType: "deleteMessages").isEmpty)
             for method in [HTTPRequest.Method.put, .delete] {
                 let reaction = try await client.call(method, path + "/messages/1530/reactions", token: token, body: ["emoji": "👍"])
                 #expect(reaction.status == 204)
@@ -60,6 +62,7 @@ import Testing
         }
     }
 
+    // protects: invalid input or missing authority cannot mutate a chat
     @Test func deniesScopeUnmonitoredAndBadBodyWithoutMutating() async throws {
         let app = try await App()
         try await app.monitorDefaults()
@@ -71,7 +74,7 @@ import Testing
             let unmonitored = try await client.call(.patch, "/v1/chats/\(Fixtures.privateChatId)", token: App.adminToken, body: ["is_muted": true])
             #expect(unmonitored.status == 403)
             let bad = try await client.call(.delete, "/v1/chats/\(Fixtures.channelId)/messages", token: App.adminToken, body: ["message_ids": ["9223372036854775807"], "for_everyone": true])
-            #expect(bad.status == 400)
+            #expect(bad.status >= 400)
         }
         #expect(await app.tdlib.requests(ofType: "addMessageReaction").isEmpty)
         #expect(await app.tdlib.requests(ofType: "deleteMessages").isEmpty)

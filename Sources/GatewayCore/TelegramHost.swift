@@ -190,6 +190,10 @@ public actor TelegramHost: TelegramControl, TDLibRequesting, TelegramReloading {
     public func account() async -> AccountInfo? { await session?.account() }
     public func requesting() async -> (any TDLibRequesting)? { session == nil ? nil : self }
 
+    func deletionClient() async throws -> any TDLibRequesting {
+        try await required().requireLive()
+    }
+
     public func requestQr() async throws { try await required().requestQr() }
     public func requestQr(otherUserIds: [Int64]) async throws { try await required().requestQr(otherUserIds: otherUserIds) }
     public func setPhoneNumber(_ phone: String) async throws { try await required().setPhoneNumber(phone) }

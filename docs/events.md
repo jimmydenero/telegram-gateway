@@ -66,7 +66,8 @@ Timestamps are RFC 3339 in UTC ([api.md](api.md#timestamps)). Ids are strings
 |---|---|---|---|
 | `message.new` | `message` | A message arrives in a monitored chat, including messages the user sends themselves (`is_outgoing: true`), and for each message the gateway finds when catching up after being offline. | `messages:read` |
 | `message.edited` | `message` | A message's text, caption or media is edited. The full message is sent, not a difference. | `messages:read` |
-| `message.deleted` | `message_ids` | Messages are deleted for everyone. | `messages:read` |
+| `message.deleted` | `message_ids` | Messages removed from this account. | `messages:read` |
+| `history.cleared` | `through_message_id`, `removed_from_list` | Confirmed history deletion. | `messages:read` |
 | `chat.updated` | `chat` (full), `changes` | The chat's title, username, photo, member count or mute state changes, or a private chat's other person comes online, goes offline or changes their bio. | `chats:read`; the `user` part needs `contacts:read` |
 | `chat.read` | `unread_count`, `unread_mention_count`, `last_read_inbox_message_id`, `last_read_outbox_message_id`, `is_marked_as_unread` | Read state changes, at most once per chat per second. | `chats:read` |
 | `chat.position` | `is_pinned`, `order`, `is_archived` | Main-list order, pin or archive state changes. | `chats:read` |
@@ -205,9 +206,10 @@ The payload is the same as for `message.new`, with `edit_date` set; `occurred_at
 ### `message.deleted`
 
 Telegram reports deletions in batches and without content, so the payload is a list of ids.
-Only deletions for everyone are emitted: a message removed from the user's own view alone, or
-dropped from TDLib's local cache, produces nothing (in TDLib's terms, the event requires
-`is_permanent` and not `from_cache`). The ids may refer to messages your app never received.
+A permanent Telegram removal or an acknowledged selected deletion invalidates those IDs
+for this account. A cache eviction alone produces nothing. The event makes no claim
+about another person’s device. Apply it idempotently, even for IDs never received.
+
 
 ```json
 {
@@ -220,6 +222,15 @@ dropped from TDLib's local cache, produces nothing (in TDLib's terms, the event 
   "message_ids": ["1520", "1521"]
 }
 ```
+
+### `history.cleared`
+
+After an acknowledged gateway clear or private conversation deletion, the event
+carries the chat summary, `through_message_id` (a public ID string) and
+`removed_from_list` (true for deleteChat). Invalidate history through the given ID.
+Keep any newer messages, and refresh chat position and unread counters. Independent
+`message.deleted` events may overlap this range. The append-only event log, existing
+media retention policy, grants and monitor subscriptions remain in place.
 
 ### `chat.updated`
 

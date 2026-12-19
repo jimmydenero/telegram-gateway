@@ -55,7 +55,7 @@ limitations below should inform deployment decisions.
   directory, refuses to run twice on the same data, shuts down cleanly.
 - **The whole API in [api.md](api.md)**: health, the access-request flow, grants and scopes,
   the monitored set and folders, paged events, the WebSocket stream with resume, history,
-  sending and the other actions with `messages:send` and `chats:manage`, media with range requests, webhooks with signatures and retries, the login endpoints,
+  sending and the other actions with `messages:send`, `chats:manage` and [deletion permissions](grants.md#deletion-permissions), media with range requests, webhooks with signatures and retries, the login endpoints,
   pruning, rate limits.
 - **The event log**: numbered events, resume from any sequence number, retention and pruning.
 - **Webhook delivery**: ordered batches, HMAC signatures, the retry schedule, pause and
@@ -63,7 +63,7 @@ limitations below should inform deployment decisions.
 - **Administration** from the menu bar app and from `tgw`: install and inspect the
   LaunchAgent, reload the configuration in place, change the monitored set, approve, deny
   and revoke, follow the event stream, and act as yourself: `tgw send` (also with
-  `--file`), `tgw forward`, `tgw edit`, `tgw delete`, `tgw react`, `tgw vote` and
+  `--file`), `tgw forward`, `tgw edit`, `tgw deletion`, `tgw react`, `tgw vote` and
   `tgw chat pin|archive|mute|start`, each asking first unless `--yes`.
 - **Marking as read**, new: `POST /v1/chats/{chat_id}/read` with `messages:mark_read`, and
   `tgw read`, through `MessageReader`, the one caller of `viewMessages`. Tested with the
@@ -128,7 +128,7 @@ reports it, next to the message's own timestamp.
 - macOS on Apple silicon only, macOS 15 or later.
 - One Telegram account per gateway.
 - Actions cannot send several files as one album, schedule a message, send into a forum
-  topic, join or leave a group or channel, or edit or delete other people's messages. A
+  topic, join or leave a group or channel, or edit other people's messages. A
   sent message cannot be told apart from one the user typed on their phone.
 - An uploaded file waits in the data directory until Telegram answers. If the gateway stops
   first, the file stays until a start more than `24:00:00` later removes it.

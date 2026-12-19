@@ -141,7 +141,6 @@ struct AppRoutes {
         group.patch("/chats/:chat_id") { request, context in try await settings(request, context) }
         group.post("/chats/:chat_id/forward") { request, context in try await forward(request, context) }
         group.patch("/chats/:chat_id/messages/:message_id") { request, context in try await edit(request, context) }
-        group.delete("/chats/:chat_id/messages") { request, context in try await deleteMessages(request, context) }
         group.put("/chats/:chat_id/messages/:message_id/reactions") { request, context in try await react(request, context, remove: false) }
         group.delete("/chats/:chat_id/messages/:message_id/reactions") { request, context in try await react(request, context, remove: true) }
         group.post("/chats/:chat_id/messages/:message_id/poll") { request, context in try await vote(request, context) }

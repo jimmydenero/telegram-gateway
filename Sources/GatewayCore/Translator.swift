@@ -50,7 +50,7 @@ public enum Translated: Sendable, Equatable {
     case messageNew(TranslatedMessage)
     /// A message's content changed; `editDate` is the dedupe key with `updateMessageContent`.
     case messageEdited(TranslatedMessage)
-    /// Messages deleted for everyone. Public message ids.
+    /// Messages removed from this account. Public message ids.
     case messageDeleted(chatId: Int64, messageIds: [Int64])
     /// Something about a chat changed (title, photo, username, member count). The monitor
     /// re-reads the chat if it is monitored.
@@ -308,14 +308,7 @@ public actor Translator {
         case "updateDeleteMessages":
             guard update.bool("is_permanent") == true, update.bool("from_cache") != true,
                   let chatId = update.int64("chat_id"), let ids = update.array("message_ids") else { return [] }
-            let publicIds = ids.compactMap(Translator.int64).map(MessageId.toPublic).filter { id in
-                let key = MessageKey(chatId: chatId, messageId: id)
-                guard deletedMessages[key] != true else { return false }
-                deletedMessages[key] = true
-                return true
-            }
-            guard !publicIds.isEmpty else { return [] }
-            return [.messageDeleted(chatId: chatId, messageIds: publicIds)]
+            return recordDeletion(chat: chatId, ids: ids.compactMap(Translator.int64)).map { [$0] } ?? []
 
         case "updateChatTitle", "updateChatPhoto":
             guard let chatId = update.int64("chat_id") else { return [] }
@@ -407,6 +400,25 @@ public actor Translator {
     }
 
     // MARK: Chat state
+
+    /// The provider update and the request acknowledgement can arrive in either order.
+    func recordDeletion(chat: Int64, ids: [Int64]) -> Translated? {
+        let publicIds = ids.map(MessageId.toPublic).filter { id in
+            let key = MessageKey(chatId: chat, messageId: id)
+            guard id > 0, deletedMessages[key] != true else { return false }
+            deletedMessages[key] = true
+            lastReactions[key] = nil
+            lastPolls[key] = nil
+            return true
+        }
+        return publicIds.isEmpty ? nil : .messageDeleted(chatId: chat, messageIds: publicIds)
+    }
+
+    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox) -> ChatState? {
+        chatCache.removeValue(forKey: chat)
+        rawStates[chat] = RawChatState(chat: fresh.object)
+        return state(chat)
+    }
 
     /// The chat's current state, if TDLib has announced the chat.
     public func state(_ chatId: Int64) -> ChatState? {

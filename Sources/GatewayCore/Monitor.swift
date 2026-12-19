@@ -34,6 +34,42 @@ public actor Monitor {
     public private(set) var backfill = BackfillStatus()
     private var backfillTask: Task<Void, Never>?
     private var loaded = false
+    private var revisions: [Int64: UInt64] = [:]
+
+    func historyRevision(_ chat: Int64) -> UInt64 { revisions[chat] ?? 0 }
+
+    /// Count activity even when a new message disappears before the next getChat.
+    private func observeHistory(_ update: JSONObject) {
+        switch update.type {
+        case "updateNewMessage", "updateMessageSendSucceeded", "updateMessageSendFailed",
+             "updateChatLastMessage", "updateMessageContent", "updateMessageEdited", "updateDeleteMessages":
+            if let chat = update.int64("chat_id") ?? update.object("message")?.int64("chat_id"), monitored[chat] != nil {
+                revisions[chat, default: 0] &+= 1
+            }
+        default: break
+        }
+    }
+
+    /// Only called after TDLib Ok. Keep the event log and backfill cursor intact.
+    func reconcileDeletion(_ target: DeletionTarget, through last: Int64, using client: any TDLibRequesting) async throws {
+        let chat = target.chat
+        revisions[chat, default: 0] &+= 1
+        guard monitored[chat] != nil else { throw APIError.chatNotGranted }
+        if target.operation == .deleteMessages {
+            if let change = await translator.recordDeletion(chat: chat, ids: target.ids) { try await apply(change) }
+        } else {
+            let summary = try await summary(chat)
+            let now = clock.now
+            try await eventLog.append(Event(type: .historyCleared, occurredAt: now, recordedAt: now, chat: summary,
+                payload: .history(through: MessageId.toPublic(last), removed: target.operation == .deleteChat)))
+        }
+        // A new message may already have arrived. Use the current position and counters.
+        let fresh = try await client.request("getChat", ["chat_id": chat])
+        guard fresh.object.type == "chat", fresh.object.int64("id") == chat,
+              let state = await translator.refreshAfterDeletion(chat, fresh) else { throw DeletionSnapshot.unsupported }
+        try await applyState(chat, state)
+    }
+
     /// Cursors as they were when the connection was last lost (or at startup). A live update
     /// that arrives before the backfill runs advances the cursor past messages we never saw;
     /// the backfill starts from this snapshot instead.
@@ -82,6 +118,7 @@ public actor Monitor {
     /// the stream.
     public func handle(update: JSONBox) async {
         if !loaded { try? await load() }
+        observeHistory(update.object)
         do {
             for translated in try await translator.translate(update: update) {
                 try await apply(translated)
@@ -361,6 +398,7 @@ public actor Monitor {
         for chatId in previous.keys.sorted() where current[chatId] == nil {
             guard let info = previous[chatId] else { continue }
             let chat = try await summary(chatId)
+            revisions[chatId, default: 0] &+= 1
             try await store.deleteCursor(chatId: chatId)
             gapCursors.removeValue(forKey: chatId)
             for key in [Coalesced.read(chatId), .position(chatId)] {
