@@ -23,16 +23,25 @@ struct GroupCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        let client = try Admin.client()
+        let result = try await execute(request: { method, path, body in
+            try Admin.check(try await client.send(method, path, body: body))
+        }, prompt: Prompt.line)
+        print(result?.pretty() ?? "cancelled")
+    }
+
+    func execute(request: (String, String, JSONValue?) async throws -> JSONValue,
+                 prompt: (String) throws -> String) async throws -> JSONValue? {
         guard var body = try JSONValue.parse(input).objectValue, body["confirm"] == nil, body["telegram_user_id"] == nil else {
             throw ValidationError("Give a JSON object without confirm or telegram_user_id.")
         }
-        let client = try Admin.client()
         let path = Admin.prefix(accountId: account) + "/groups/"
-        let capabilities = try Admin.check(try await client.get(path + "capabilities"))
-        if action == "capabilities" { print(capabilities.pretty()); return }
+        let capabilities = try await request("GET", path + "capabilities", nil)
+        if action == "capabilities" { return capabilities }
         guard capabilities["version"] == 1, capabilities["account_id"] == .string(account),
               capabilities["actions"]?.arrayValue?.contains(.string(action)) == true,
-              let user = capabilities["telegram_user_id"]?.stringValue else {
+              let user = capabilities["telegram_user_id"]?.stringValue,
+              let userId = Int64(user), userId > 0, String(userId) == user else {
             throw CLIError("This account does not support the requested group action.")
         }
         if action != GroupAction.getGroup.rawValue {
@@ -43,12 +52,12 @@ struct GroupCommand: AsyncParsableCommand {
             if !yes {
                 var preview = body
                 if preview["photo_base64"]?.stringValue != nil { preview["photo_base64"] = .string(photo ?? "(supplied JPEG)") }
-                print("\(action) as \(account) (Telegram user \(user))\n\(JSONValue.object(preview).pretty())")
-                guard ["y", "yes"].contains(try Prompt.line("Continue? [y/N] ").lowercased()) else { print("cancelled"); return }
+                let details = "\(action) as \(account) (Telegram user \(user))\n\(JSONValue.object(preview).pretty())"
+                guard ["y", "yes"].contains(try prompt("\(details)\nContinue? [y/N] ").lowercased()) else { return nil }
             }
             body["telegram_user_id"] = .string(user)
             body["confirm"] = .string(action)
         }
-        print(try Admin.check(try await client.post(path + action, .object(body))).pretty())
+        return try await request("POST", path + action, .object(body))
     }
 }
