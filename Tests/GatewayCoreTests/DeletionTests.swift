@@ -55,6 +55,18 @@ import Testing
         #expect(await core.tdlib.requests(ofType: "deleteMessages").isEmpty)
     }
 
+    // protects: a provider permission lost after preview cannot erase even the still-eligible portion
+    @Test func changedMessageRight() async throws {
+        let (core, service) = try await setup()
+        let request = try await confirmed(service, batch)
+        await core.tdlib.on("getMessageProperties") { fields in
+            ["@type": "messageProperties", "can_be_deleted_only_for_self": fields.int64("message_id") != MessageId.toInternal(13),
+             "can_be_deleted_for_all_users": true]
+        }
+        _ = await apiError { try await service.deleteMessages(request, chat: chat, as: .admin) }
+        #expect(await core.tdlib.requests(ofType: "deleteMessages").isEmpty)
+    }
+
     // protects: stale, expired or cross-login confirmations never wipe newer or unrelated history
     @Test(arguments: ["latest", "intervening", "expired", "login", "revoked", "scope", "unsupported"])
     func invalidated(_ reason: String) async throws {

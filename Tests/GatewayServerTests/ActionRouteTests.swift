@@ -73,8 +73,8 @@ import Testing
             #expect(missing.status == 403)
             let unmonitored = try await client.call(.patch, "/v1/chats/\(Fixtures.privateChatId)", token: App.adminToken, body: ["is_muted": true])
             #expect(unmonitored.status == 403)
-            let bad = try await client.call(.delete, "/v1/chats/\(Fixtures.channelId)/messages", token: App.adminToken, body: ["message_ids": ["9223372036854775807"], "for_everyone": true])
-            #expect(bad.status >= 400)
+            let bad = try await client.call(.post, "/v1/accounts/default/chats/\(Fixtures.channelId)/deletion/options", token: App.adminToken, body: ["operation": "deleteMessages", "scope": "both", "message_ids": ["9223372036854775807"]])
+            #expect(bad.status == 400)
         }
         #expect(await app.tdlib.requests(ofType: "addMessageReaction").isEmpty)
         #expect(await app.tdlib.requests(ofType: "deleteMessages").isEmpty)
