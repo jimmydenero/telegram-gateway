@@ -14,9 +14,13 @@ import Testing
         let core = try await Core()
         await DeletionFixtures.install(core.tdlib)
         try await core.monitor.setMonitoredSet(MonitoredSet(chatIds: [chat]))
+        return (core, deletionService(core, monitor: core.monitor, client: core.tdlib))
+    }
+
+    private func deletionService(_ core: Core, monitor: Monitor, client: any TDLibRequesting) -> DeletionService {
         let sender = MessageSender(grants: core.grants, translator: core.translator,
-            telegram: FakeTelegram(tdlib: core.tdlib), rateLimiter: RateLimiter(clock: core.clock), clock: core.clock)
-        return (core, DeletionService(account: "default", sender: sender, monitor: core.monitor))
+            telegram: FakeTelegram(tdlib: client), rateLimiter: RateLimiter(clock: core.clock), clock: core.clock)
+        return DeletionService(account: "default", sender: sender, monitor: monitor)
     }
 
     func confirmed(_ service: DeletionService, _ body: JSONObjectValue, as principal: Principal = .admin) async throws -> JSONObjectValue {
@@ -44,14 +48,18 @@ import Testing
         let (core, service) = try await setup()
         let (grant, _) = try await core.makeGrant(scopes: [.historyRead, .messagesSend, .chatsManage], chats: .list([chat]))
         let denied = try await service.getDeletionOptions(batch, chat: chat, as: .app(grant))
-        #expect(denied["missing_scopes"] == ["messages:delete_incoming", "messages:delete_multiple", "messages:delete_outgoing"])
+        let missing = try #require(denied["missing_scopes"]?.arrayValue)
+        #expect(missing.count == 3)
+        #expect(Set(missing) == ["messages:delete_incoming", "messages:delete_multiple", "messages:delete_outgoing"])
         #expect(denied["confirmation"] == nil)
         var both = batch
         both["scope"] = "both"
         let preview = try await service.getDeletionOptions(both, chat: chat, as: .admin)
         #expect(preview["allowed"] == false && preview["confirmation"] == nil)
-        #expect(preview["messages"]?[0]?["rights"]?["both"] == true)
-        #expect(preview["messages"]?[1]?["rights"]?["both"] == false)
+        let messages = try #require(preview["messages"]?.arrayValue)
+        #expect(messages.count == 2)
+        #expect(messages.first { $0["id"] == "11" }?["rights"]?["both"] == true)
+        #expect(messages.first { $0["id"] == "13" }?["rights"]?["both"] == false)
         #expect(await core.tdlib.requests(ofType: "deleteMessages").isEmpty)
     }
 
@@ -126,15 +134,69 @@ import Testing
         #expect(result["outcome"] == "acknowledged")
         let sent = try #require(await core.tdlib.requests(ofType: "deleteMessages").first)
         #expect(sent.object.bool("revoke") == false)
-        #expect(sent.object["message_ids"] as? [Int64] == [11, 13].map(MessageId.toInternal))
+        let selected = try #require(sent.object["message_ids"] as? [Int64])
+        #expect(selected.count == 2)
+        #expect(Set(selected) == Set([11, 13].map(MessageId.toInternal)))
         await core.monitor.handle(update: Fixtures.updateDeleteMessages(chatId: chat, ids: [11, 13], permanent: true, fromCache: false))
         let events = try await core.store.events(since: 0, limit: 10, types: [.messageDeleted, .historyCleared], chatIds: nil)
-        #expect(events.map { $0.json()["message_ids"] } == [["11", "13"]])
+        #expect(events.count == 1)
+        let removed = try #require(events.first?.json()["message_ids"]?.arrayValue)
+        #expect(removed.count == 2)
+        #expect(Set(removed) == ["11", "13"])
         let history = try await core.tdlib.request("getChatHistory", ["chat_id": chat, "limit": 10])
-        let remaining = history.object.array("messages")?.compactMap { ($0 as? JSONObject)?.int64("id") }
-        #expect(remaining == [14, 12].map(MessageId.toInternal))
+        let remaining = try #require(history.object.array("messages")).compactMap { ($0 as? JSONObject)?.int64("id") }
+        #expect(remaining.count == 2)
+        #expect(Set(remaining) == Set([12, 14].map(MessageId.toInternal)))
         let forbidden = ["deleteChatHistory", "deleteChat", "leaveChat", "sendMessage", "openChat", "viewMessages", "readAllChatMentions", "sendChatAction"]
         #expect(await core.tdlib.requests.allSatisfy { !forbidden.contains($0.object.type ?? "") })
+    }
+
+    // protects: a page fetched before deletion cannot restore removed content or skip its surviving neighbors
+    @Test(arguments: [false, true])
+    func delayedBackfill(_ wholeHistory: Bool) async throws {
+        let (core, _) = try await setup()
+        try await core.store.deleteCursor(chatId: chat)
+        try await core.store.advanceCursor(chatId: chat, messageId: MessageId.toInternal(10), now: core.clock.now)
+        let client = InterleavingClient(core.tdlib)
+        let monitor = Monitor(store: core.store, eventLog: core.eventLog, translator: Translator(tdlib: client),
+                              tdlib: client, clock: core.clock)
+        try await monitor.load()
+        let service = deletionService(core, monitor: monitor, client: client)
+        let request = try await confirmed(service, wholeHistory ? clear : batch)
+        await client.beforeReturning("getChatHistory") {
+            let result = wholeHistory
+                ? try await service.clearHistory(request, chat: chat, as: .admin)
+                : try await service.deleteMessages(request, chat: chat, as: .admin)
+            #expect(result["outcome"] == "acknowledged")
+        }
+        await monitor.startBackfill()
+        await monitor.waitForBackfill()
+        let events = try await core.store.events(since: 0, limit: 10, types: [.messageDeleted, .historyCleared, .messageNew], chatIds: [chat])
+        #expect(events.first?.type == (wholeHistory ? .historyCleared : .messageDeleted))
+        let survivors: [Int64] = wholeHistory ? [] : [12, 14]
+        #expect(events.dropFirst().compactMap(\.messageId) == survivors)
+        #expect(events.count == survivors.count + 1)
+    }
+
+    // protects: an update that failed to reach disk cannot mask the removal when Telegram acknowledges it
+    @Test func updateWriteFailsBeforeAcknowledgement() async throws {
+        let (core, _) = try await setup()
+        let client = InterleavingClient(core.tdlib)
+        let log = FailFirstDeletion(core.eventLog)
+        let monitor = Monitor(store: core.store, eventLog: log, translator: core.translator, tdlib: client, clock: core.clock)
+        try await monitor.load()
+        let service = deletionService(core, monitor: monitor, client: client)
+        let request = try await confirmed(service, batch)
+        await client.beforeReturning("deleteMessages") {
+            await monitor.handle(update: Fixtures.updateDeleteMessages(chatId: chat, ids: [11, 13], permanent: true, fromCache: false))
+        }
+        let result = try await service.deleteMessages(request, chat: chat, as: .admin)
+        #expect(result["outcome"] == "acknowledged")
+        let events = try await core.store.events(since: 0, limit: 10, types: [.messageDeleted], chatIds: [chat])
+        #expect(events.count == 1)
+        let removed = try #require(events.first?.json()["message_ids"]?.arrayValue)
+        #expect(removed.count == 2 && Set(removed) == ["11", "13"])
+        #expect(await core.tdlib.requests(ofType: "deleteMessages").count == 1)
     }
 
     // protects: removing a private conversation and clearing it submit different flags and bounded events
@@ -183,5 +245,39 @@ import Testing
         _ = await apiError { try await core.accessRequests.approve(request.id, .init(chats: .list([chat]))) }
         let grant = try await core.accessRequests.approve(request.id, .init(chats: .list([chat]), scopes: [.historyRead]))
         #expect(!grant.has(.chatsDelete))
+    }
+}
+
+/// Hold one already computed response until the competing operation finishes.
+/// No sleeps or assumptions about which task the executor runs first.
+private actor InterleavingClient: TDLibRequesting {
+    let fake: FakeTDLib
+    private var hooks: [String: @Sendable () async throws -> Void] = [:]
+
+    init(_ fake: FakeTDLib) { self.fake = fake }
+
+    func beforeReturning(_ type: String, run: @escaping @Sendable () async throws -> Void) {
+        hooks[type] = run
+    }
+
+    func request(_ request: JSONBox) async throws -> JSONBox {
+        let response = try await fake.request(request)
+        if let type = request.object.type, let hook = hooks.removeValue(forKey: type) { try await hook() }
+        return response
+    }
+}
+
+private actor FailFirstDeletion: EventAppending {
+    let log: EventLog
+    private var failed = false
+
+    init(_ log: EventLog) { self.log = log }
+
+    func append(_ event: Event) async throws -> Int64 {
+        if event.type == .messageDeleted && !failed {
+            failed = true
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return try await log.append(event)
     }
 }

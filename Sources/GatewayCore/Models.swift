@@ -831,7 +831,7 @@ public struct Grant: Codable, Sendable, Equatable {
     public var chats: GrantChats
     public var tokenHash: String
     /// Set only at approval. Never infer authority from whoever occupies the slot later.
-    public internal(set) var deletionUserId: Int64?
+    public let deletionUserId: Int64?
     public var webhook: Webhook?
     public var createdAt: Date
     public var lastSeenAt: Date?

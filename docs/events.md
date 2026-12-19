@@ -584,13 +584,19 @@ stored data rather than from stored JSON.
 
 ## Events from the gateway's own actions
 
-When an app or the owner acts through the gateway ([api.md](api.md#message-and-chat-actions)),
-no new kind of event appears and the action's response adds nothing to the log. The change
-comes back from Telegram like a change made on the user's phone, and becomes the ordinary
-event, once: `message.new` for a sent or forwarded message (after Telegram confirms it),
-`message.edited`, `message.deleted`, `message.reactions`, `poll.updated`, and
-`chat.position` or `chat.updated` for pinning, archiving and muting. Telegram sometimes
-reports a deletion twice; the gateway records it once.
+Most [gateway actions](api.md#message-and-chat-actions) appear in the log when Telegram
+reports the change, just as they would for an action on the user's phone. Sends and
+forwards produce `message.new` after confirmation. Edits, reactions and votes produce
+`message.edited`, `message.reactions` and `poll.updated`. Pinning, archiving and muting
+produce `chat.position` or `chat.updated`.
+
+Deletion can also enter the log directly after Telegram acknowledges a request.
+For selected messages, apply [`message.deleted`](#messagedeleted) to the listed IDs.
+For a clear or private conversation removal, apply [`history.cleared`](#historycleared)
+through `through_message_id`, preserve newer messages and refresh chat position and
+unread counters. Permanent Telegram updates may arrive before or after acknowledgement
+and overlap a clear. Applying the same removal again must be safe. If the gateway
+reports a partial result, reload history and chat state without repeating the deletion.
 
 The [entities](#entities) in this document are also what an app sends to format text, with
 the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.

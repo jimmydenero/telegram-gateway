@@ -123,7 +123,6 @@ public actor Translator {
     /// The last reactions and poll seen per message, so that a view-count change or a repeated
     /// update produces nothing. Bounded; most recent last.
     private var lastReactions = BoundedMemo<MessageKey, [Reaction]>(capacity: 4096)
-    private var deletedMessages = BoundedMemo<MessageKey, Bool>(capacity: 4096)
     private var lastPolls = BoundedMemo<MessageKey, Poll>(capacity: 1024)
 
     private struct MessageKey: Hashable {
@@ -308,7 +307,8 @@ public actor Translator {
         case "updateDeleteMessages":
             guard update.bool("is_permanent") == true, update.bool("from_cache") != true,
                   let chatId = update.int64("chat_id"), let ids = update.array("message_ids") else { return [] }
-            return recordDeletion(chat: chatId, ids: ids.compactMap(Translator.int64)).map { [$0] } ?? []
+            let removed = translateDeletion(chat: chatId, ids: ids.compactMap(Translator.int64))
+            return removed.isEmpty ? [] : [.messageDeleted(chatId: chatId, messageIds: removed)]
 
         case "updateChatTitle", "updateChatPhoto":
             guard let chatId = update.int64("chat_id") else { return [] }
@@ -401,17 +401,16 @@ public actor Translator {
 
     // MARK: Chat state
 
-    /// The provider update and the request acknowledgement can arrive in either order.
-    func recordDeletion(chat: Int64, ids: [Int64]) -> Translated? {
-        let publicIds = ids.map(MessageId.toPublic).filter { id in
+    /// Clear translation caches for both provider updates and acknowledgements.
+    /// Only the monitor knows which removals were successfully published.
+    func translateDeletion(chat: Int64, ids: [Int64]) -> [Int64] {
+        let publicIds = ids.map(MessageId.toPublic).filter { $0 > 0 }
+        for id in publicIds {
             let key = MessageKey(chatId: chat, messageId: id)
-            guard id > 0, deletedMessages[key] != true else { return false }
-            deletedMessages[key] = true
             lastReactions[key] = nil
             lastPolls[key] = nil
-            return true
         }
-        return publicIds.isEmpty ? nil : .messageDeleted(chatId: chat, messageIds: publicIds)
+        return publicIds
     }
 
     func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox) -> ChatState? {

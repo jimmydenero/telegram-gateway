@@ -23,7 +23,7 @@ public actor Monitor {
     }
 
     private let store: Store
-    private let eventLog: EventLog
+    private let eventLog: any EventAppending
     private let translator: Translator
     private let tdlib: any TDLibRequesting
     private let clock: any GatewayClock
@@ -35,6 +35,32 @@ public actor Monitor {
     private var backfillTask: Task<Void, Never>?
     private var loaded = false
     private var revisions: [Int64: UInt64] = [:]
+
+    // Actor methods can interleave while awaiting the store. Serialize publication
+    // per chat, but never hold the queue while fetching or translating a page.
+    private var publishers: [Int64: [CheckedContinuation<Void, Never>]] = [:]
+    private var deletionRevisions: [Int64: UInt64] = [:]
+    private struct Removal: Hashable {
+        let chat: Int64
+        let id: Int64
+    }
+    private var committedRemovals = BoundedMemo<Removal, Bool>(capacity: 4096)
+
+    private func beginPublication(_ chat: Int64) async {
+        if publishers[chat] == nil {
+            publishers[chat] = []
+        } else {
+            await withCheckedContinuation { publishers[chat, default: []].append($0) }
+        }
+    }
+
+    private func endPublication(_ chat: Int64) {
+        if publishers[chat]?.isEmpty == true {
+            publishers[chat] = nil
+        } else {
+            publishers[chat]?.removeFirst().resume()
+        }
+    }
 
     func historyRevision(_ chat: Int64) -> UInt64 { revisions[chat] ?? 0 }
 
@@ -50,14 +76,40 @@ public actor Monitor {
         }
     }
 
+    private func endDeletion(_ chat: Int64) {
+        // Invalidate even a page fetched while the append was suspended or failed.
+        deletionRevisions[chat, default: 0] &+= 1
+        endPublication(chat)
+    }
+
+    /// Provider updates and acknowledgements can overlap or arrive in either order.
+    private func publishDeletion(_ chat: Int64, ids: [Int64]) async throws {
+        await beginPublication(chat)
+        defer { endDeletion(chat) }
+        guard monitored[chat] != nil else { throw APIError.chatNotGranted }
+        var seen = Set<Int64>()
+        let pending = ids.filter { seen.insert($0).inserted && committedRemovals[Removal(chat: chat, id: $0)] != true }
+        guard !pending.isEmpty else { return }
+        let summary = try await summary(chat)
+        let now = clock.now
+        try await eventLog.append(Event(type: .messageDeleted, occurredAt: now, recordedAt: now,
+                                        chat: summary, payload: .messageIds(pending)))
+        // A failed provider write must leave the acknowledgement free to retry.
+        for id in pending { committedRemovals[Removal(chat: chat, id: id)] = true }
+    }
+
     /// Only called after TDLib Ok. Keep the event log and backfill cursor intact.
     func reconcileDeletion(_ target: DeletionTarget, through last: Int64, using client: any TDLibRequesting) async throws {
         let chat = target.chat
         revisions[chat, default: 0] &+= 1
         guard monitored[chat] != nil else { throw APIError.chatNotGranted }
         if target.operation == .deleteMessages {
-            if let change = await translator.recordDeletion(chat: chat, ids: target.ids) { try await apply(change) }
+            let ids = await translator.translateDeletion(chat: chat, ids: target.ids)
+            try await publishDeletion(chat, ids: ids)
         } else {
+            await beginPublication(chat)
+            defer { endDeletion(chat) }
+            guard monitored[chat] != nil else { throw APIError.chatNotGranted }
             let summary = try await summary(chat)
             let now = clock.now
             try await eventLog.append(Event(type: .historyCleared, occurredAt: now, recordedAt: now, chat: summary,
@@ -86,7 +138,7 @@ public actor Monitor {
     private var pendingEmits: [Coalesced: Task<Void, Never>] = [:]
 
     public init(
-        store: Store, eventLog: EventLog, translator: Translator, tdlib: any TDLibRequesting,
+        store: Store, eventLog: any EventAppending, translator: Translator, tdlib: any TDLibRequesting,
         clock: any GatewayClock = SystemClock(), logger: Logger = Logger(label: "monitor")
     ) {
         self.store = store
@@ -146,9 +198,7 @@ public actor Monitor {
 
         case .messageDeleted(let chatId, let ids):
             guard monitored[chatId] != nil else { return }
-            let summary = try await summary(chatId)
-            let now = clock.now
-            try await eventLog.append(Event(type: .messageDeleted, occurredAt: now, recordedAt: now, chat: summary, payload: .messageIds(ids)))
+            try await publishDeletion(chatId, ids: ids)
 
         case .chatChanged(let chatId):
             guard monitored[chatId] != nil else { return }
@@ -476,8 +526,17 @@ public actor Monitor {
             return
         }
         var from = min(cursor, gapCursor ?? cursor)
-        for _ in 0..<100 {
+        var pages = 0
+        while pages < 100 {
+            let revision = deletionRevisions[chatId, default: 0]
             let page = try await translator.history(chatId: chatId, fromInternalId: from, offset: -99, limit: 100)
+            await beginPublication(chatId)
+            defer { endPublication(chatId) }
+            guard monitored[chatId] != nil else { return }
+            // Keep the same gap cursor on a stale page. A later live update may
+            // already have advanced the stored cursor past unselected messages.
+            guard deletionRevisions[chatId, default: 0] == revision else { continue }
+            pages += 1
             let newer = page
                 .map { ($0, MessageId.toInternal($0.message.id)) }
                 .filter { $0.1 > from }

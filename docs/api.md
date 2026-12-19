@@ -1165,6 +1165,11 @@ one request to Telegram. It refuses an unknown or pending last message. Telegram
 no atomic version condition on whole-history deletion. A message arriving after the
 final check may race the request. Never refresh the confirmation automatically.
 
+For an agent integration, keep the bearer token and `confirmation` inside the trusted
+client. The agent can request a grant-checked preview without approval. Show the
+person the exact preview above for each destructive action. Only the approval handler
+may redeem it. On cancellation, expiry or a changed target, discard the confirmation.
+
 **Result** — Example `200` after Telegram acknowledges the request
 
 ```json
