@@ -88,6 +88,46 @@ import Testing
         _ = try await confirmed(service, clear, as: .app(newGrant))
     }
 
+    // protects: two logins sharing a peer and message IDs each publish their own removal once
+    @Test(arguments: [false, true])
+    func successiveLoginsPublishRemoval(_ loginDuringWrite: Bool) async throws {
+        let (core, _) = try await setup()
+        let log = InterleavingDeletionLog(core.eventLog)
+        let monitor = Monitor(store: core.store, eventLog: log, translator: core.translator, tdlib: core.tdlib, clock: core.clock)
+        try await monitor.load()
+        let service = deletionService(core, monitor: monitor, client: core.tdlib)
+        let scope: [Scope] = [.historyRead, .deleteOutgoing]
+        let selection: JSONObjectValue = ["operation": "deleteMessages", "message_ids": ["13"], "scope": "self"]
+        let update = Fixtures.updateDeleteMessages(chatId: chat, ids: [13], permanent: true, fromCache: false)
+        let ready = JSONBox(["@type": "updateAuthorizationState", "authorization_state": ["@type": "authorizationStateReady"]])
+        let logout = JSONBox(["@type": "updateAuthorizationState", "authorization_state": ["@type": "authorizationStateLoggingOut"]])
+        await monitor.handle(update: ready)
+        let (first, _) = try await core.makeGrant(scopes: scope, chats: .list([chat]))
+        let firstRequest = try await confirmed(service, selection, as: .app(first))
+        let switchLogin: @Sendable () async -> Void = { [tdlib = core.tdlib] in
+            await monitor.handle(update: logout)
+            await DeletionFixtures.install(tdlib)
+            await tdlib.setMe(userId: 999, displayName: "Another")
+            await monitor.handle(update: ready)
+        }
+        if loginDuringWrite { await log.beforeReturning(switchLogin) }
+        let firstResult = try await service.deleteMessages(firstRequest, chat: chat, as: .app(first))
+        if loginDuringWrite {
+            #expect(firstResult["outcome"] == "partial")
+        } else {
+            #expect(firstResult["outcome"] == "acknowledged")
+            await monitor.handle(update: update)
+            await switchLogin()
+        }
+        let (second, _) = try await core.makeGrant(scopes: scope, chats: .list([chat]))
+        let secondRequest = try await confirmed(service, selection, as: .app(second))
+        let secondResult = try await service.deleteMessages(secondRequest, chat: chat, as: .app(second))
+        #expect(secondResult["outcome"] == "acknowledged")
+        await monitor.handle(update: update)
+        let events = try await core.store.events(since: 0, limit: 10, types: [.messageDeleted], chatIds: [chat])
+        #expect(events.map { $0.json()["message_ids"] } == [.array(["13"]), .array(["13"])])
+    }
+
     // protects: stale, expired or cross-login confirmations never wipe newer or unrelated history
     @Test(arguments: ["latest", "intervening", "expired", "login", "revoked", "scope", "unsupported"])
     func invalidated(_ reason: String) async throws {
@@ -176,6 +216,38 @@ import Testing
         let survivors: [Int64] = wholeHistory ? [] : [12, 14]
         #expect(events.dropFirst().compactMap(\.messageId) == survivors)
         #expect(events.count == survivors.count + 1)
+    }
+
+    // protects: delayed live content cannot resurrect removed messages or hide the surviving messages
+    @Test(arguments: [false, true], [false, true])
+    func delayedLiveTranslation(_ wholeHistory: Bool, _ edit: Bool) async throws {
+        let (core, _) = try await setup()
+        let client = InterleavingClient(core.tdlib)
+        let monitor = Monitor(store: core.store, eventLog: core.eventLog, translator: Translator(tdlib: client),
+                              tdlib: client, clock: core.clock)
+        try await monitor.load()
+        let service = deletionService(core, monitor: monitor, client: client)
+        let stale = edit
+            ? Fixtures.updateMessageEdited(chatId: chat, id: 13, editDate: 1_790_000_001)
+            : Fixtures.updateNewMessage(Fixtures.sentMessage(chatId: chat, id: 13, text: "old content"))
+        let survivor: Int64 = wholeHistory ? 15 : 12
+        let neighbor = Fixtures.updateMessageEdited(chatId: chat, id: survivor, editDate: 1_790_000_002)
+        await core.tdlib.add(message: Fixtures.sentMessage(chatId: chat, id: survivor, text: "keep"))
+        await client.beforeReturning(edit ? "getMessage" : "getChat") {
+            await client.beforeReturning("getMessage") {
+                let request = try await confirmed(service, wholeHistory ? clear : batch)
+                let result = wholeHistory
+                    ? try await service.clearHistory(request, chat: chat, as: .admin)
+                    : try await service.deleteMessages(request, chat: chat, as: .admin)
+                #expect(result["outcome"] == "acknowledged")
+            }
+            await monitor.handle(update: neighbor)
+        }
+        await monitor.handle(update: stale)
+        let events = try await core.store.events(since: 0, limit: 10,
+            types: [.messageDeleted, .historyCleared, .messageNew, .messageEdited], chatIds: [chat])
+        #expect(events.map(\.type) == [wholeHistory ? .historyCleared : .messageDeleted, .messageEdited])
+        #expect(events.compactMap(\.messageId) == [survivor])
     }
 
     // protects: an update that failed to reach disk cannot mask the removal when Telegram acknowledges it
@@ -279,5 +351,25 @@ private actor FailFirstDeletion: EventAppending {
             throw CocoaError(.fileWriteUnknown)
         }
         return try await log.append(event)
+    }
+}
+
+private actor InterleavingDeletionLog: EventAppending {
+    let log: EventLog
+    private var hook: (@Sendable () async -> Void)?
+
+    init(_ log: EventLog) { self.log = log }
+
+    func beforeReturning(_ hook: @escaping @Sendable () async -> Void) {
+        self.hook = hook
+    }
+
+    func append(_ event: Event) async throws -> Int64 {
+        let seq = try await log.append(event)
+        if event.type == .messageDeleted, let hook {
+            self.hook = nil
+            await hook()
+        }
+        return seq
     }
 }

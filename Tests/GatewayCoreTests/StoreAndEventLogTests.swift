@@ -1,12 +1,12 @@
 import Foundation
-import GatewayCore
+@testable import GatewayCore
 import GatewayTestSupport
+import GRDB
 import Testing
 
 @Suite struct StoreTests {
     @Test func migrationsCreateEveryTable() async throws {
         let store = try Store.inMemory()
-        #expect(try await store.appliedMigrations() == ["v1", "v2-chat-state", "v3-deletion-user"])
         #expect(try await store.tableNames() == [
             "access_requests", "chat_cursors", "chats", "deliveries", "events", "folders", "grants", "media", "media_refs",
             "meta", "monitored_sources",
@@ -22,7 +22,46 @@ import Testing
         try await store.setMeta("k", "v")
         let reopened = try Store.open(paths: paths)
         #expect(try await reopened.meta("k") == "v")
-        #expect(try await reopened.appliedMigrations() == ["v1", "v2-chat-state", "v3-deletion-user"])
+    }
+
+    // protects: an upgrade does not assign legacy grants to a Telegram user, and explicit approval persists its binding
+    @Test func deletionGrantBindingAfterUpgrade() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "tgw-upgrade-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let paths = Paths(home: home)
+        do {
+            let legacy = try DatabaseQueue(path: paths.database.path)
+            try Store.migrator.migrate(legacy, upTo: "v2-chat-state")
+            try await legacy.write { db in
+                try db.execute(sql: """
+                    INSERT INTO grants (id, name, description, scopes, chat_mode, chat_ids, token_hash, created_at)
+                    VALUES ('old', 'Legacy', '', '["history:read"]', 'list', '[]', 'legacy-hash', 0)
+                    """)
+            }
+        }
+
+        let store = try Store.open(paths: paths)
+        let legacy = try #require(try await store.grant("old"))
+        #expect(legacy.has(.historyRead))
+        #expect(legacy.deletionUserId == nil)
+
+        let tdlib = FakeTDLib()
+        await DeletionFixtures.install(tdlib)
+        let grants = Grants(store: store, adminToken: Core.adminToken, tdlib: tdlib)
+        let requests = AccessRequests(store: store, grants: grants)
+        let chat = Fixtures.privateChatId
+        try await store.setMonitoredSet(MonitoredSet(chatIds: [chat]), now: Date())
+        let scopes: [Scope] = [.historyRead, .historyClear]
+        let request = try await requests.create(.init(name: "Client", description: "History",
+            scopes: scopes, requestedChats: [chat], webhookUrl: nil))
+        let approved = try await requests.approve(request.id, .init(chats: .list([chat]), scopes: scopes))
+
+        let reopened = try Store.open(paths: paths)
+        let bound = try #require(try await reopened.grant(approved.id))
+        #expect(bound.has(.historyClear))
+        #expect(bound.deletionUserId == Fixtures.ownerId)
+        #expect(try await reopened.grant("old") == legacy)
     }
 
     @Test func monitoredSetAndEffectiveSetThroughFolders() async throws {

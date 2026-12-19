@@ -1158,8 +1158,8 @@ plus the returned `confirmation` to the matching operation path. For example, PO
 {"operation":"deleteMessages","scope":"self","message_ids":["11","13"],"confirmation":"req_example"}
 ```
 
-The token lasts at most 01:00. It binds the account runtime, Telegram user, grant, chat,
-operation, parties, selection, permissions and observed history. The gateway rechecks
+The token lasts at most 01:00. It binds the account runtime, Telegram login and user,
+grant, chat, operation, parties, selection, permissions and observed history. The gateway rechecks
 these, including the latest message and intervening message updates, before submitting
 one request to Telegram. It refuses an unknown or pending last message. Telegram offers
 no atomic version condition on whole-history deletion. A message arriving after the

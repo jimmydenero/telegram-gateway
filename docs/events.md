@@ -597,6 +597,9 @@ through `through_message_id`, preserve newer messages and refresh chat position 
 unread counters. Permanent Telegram updates may arrive before or after acknowledgement
 and overlap a clear. Applying the same removal again must be safe. If the gateway
 reports a partial result, reload history and chat state without repeating the deletion.
+The gateway orders live message publication with removal events for each chat. A
+delayed update for a removed message is suppressed, and unaffected messages can
+still be delivered. Removal deduplication starts fresh for a new Telegram login.
 
 The [entities](#entities) in this document are also what an app sends to format text, with
 the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.

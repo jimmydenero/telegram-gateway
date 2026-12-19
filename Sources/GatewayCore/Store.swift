@@ -5,7 +5,7 @@ import GRDB
 /// owns the connection; every other component goes through it. WAL journal mode so readers
 /// never block the monitor's writes.
 ///
-/// Tables (see `migrate`): `monitored_sources`, `chats`, `folders`, `events`, `chat_cursors`,
+/// Tables (see `migrator`): `monitored_sources`, `chats`, `folders`, `events`, `chat_cursors`,
 /// `access_requests`, `grants`, `deliveries`, `media`, `media_refs`, `meta`.
 public actor Store {
     private let db: DatabaseQueue
@@ -18,7 +18,7 @@ public actor Store {
         encoder.dateEncodingStrategy = .millisecondsSince1970
         decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
-        try Store.migrate(db)
+        try Store.migrator.migrate(db)
     }
 
     /// Opens (creating if needed) the store at `paths.database`.
@@ -46,7 +46,7 @@ public actor Store {
     // MARK: Schema
 
     /// The migrations. Append, never edit: GRDB runs each one once and records it.
-    static func migrate(_ db: DatabaseQueue) throws {
+    static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.execute(sql: """
@@ -178,7 +178,7 @@ public actor Store {
         migrator.registerMigration("v3-deletion-user") { db in
             try db.execute(sql: "ALTER TABLE grants ADD COLUMN deletion_user_id INTEGER")
         }
-        try migrator.migrate(db)
+        return migrator
     }
 
     /// Names of the applied migrations, for tests.

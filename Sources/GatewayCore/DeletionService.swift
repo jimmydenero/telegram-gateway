@@ -11,6 +11,7 @@ public actor DeletionService {
         let principal: String
         let target: DeletionTarget
         let snapshot: DeletionSnapshot
+        let session: Monitor.Session
         let expires: Date
     }
     private var tickets = BoundedMemo<String, Ticket>(capacity: 512)
@@ -25,6 +26,7 @@ public actor DeletionService {
     public func getDeletionOptions(_ body: JSONObjectValue, chat: Int64, as principal: Principal) async throws -> JSONValue {
         let target = try DeletionTarget(body, chat: chat)
         let (client, grant) = try await checkedClient(chat, principal)
+        let session = await monitor.deletionSession(using: client)
         let snapshot = try await inspect(target, using: client, grant: grant)
         let required = snapshot.requiredScopes(target)
         let fresh = try await checkedGrant(chat, principal)
@@ -41,7 +43,8 @@ public actor DeletionService {
         if allowed {
             let token = Identifiers.requestId()
             let expires = sender.clock.now.addingTimeInterval(60)
-            tickets[token] = Ticket(principal: principal.rateLimitKey, target: target, snapshot: snapshot, expires: expires)
+            tickets[token] = Ticket(principal: principal.rateLimitKey, target: target, snapshot: snapshot,
+                                    session: session, expires: expires)
             result["confirmation"] = .string(token)
             result["expires_at"] = .date(expires)
         }
@@ -69,11 +72,14 @@ public actor DeletionService {
         tickets[token] = nil
         defer { busy.remove(chat) }
         let (client, grant) = try await checkedClient(chat, principal)
+        let session = await monitor.deletionSession(using: client)
+        guard session == ticket.session else { throw DeletionSnapshot.stale }
         let snapshot = try await inspect(target, using: client, grant: grant)
         guard snapshot == ticket.snapshot, snapshot.permits(target) else { throw DeletionSnapshot.stale }
         let fresh = try await checkedGrant(chat, principal)
         for scope in snapshot.requiredScopes(target) { try await sender.grants.require(scope, fresh) }
         guard await monitor.historyRevision(chat) == snapshot.revision,
+              await monitor.deletionSession(using: client) == session,
               sender.clock.now < ticket.expires else { throw DeletionSnapshot.stale }
         try Task.checkCancellation()
 
@@ -94,7 +100,7 @@ public actor DeletionService {
         result["acknowledged"] = true
         result["last_message_id"] = .id(MessageId.toPublic(snapshot.last))
         do {
-            try await monitor.reconcileDeletion(target, through: snapshot.last, using: client)
+            try await monitor.reconcileDeletion(target, through: snapshot.last, using: client, session: session)
             result["outcome"] = "acknowledged"
         } catch {
             // The request already succeeded. A failed local refresh must never invite resubmission.
