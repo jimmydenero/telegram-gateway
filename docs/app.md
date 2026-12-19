@@ -229,6 +229,9 @@ the app its access; **Cancel** leaves the request pending.
 | Photos and files | `media:read` | Download what is attached to those messages. Without it, the app sees that a message has a photo, not the photo. |
 | Chat names and details | `chats:read` | See the titles, usernames and member counts of its chats. |
 | Contact details | `contacts:read` | See the phone number, online status or last seen, bio and shared groups of the person in each private chat it has. |
+| Group members and rights | `groups:read` | See group details, visible members and their group rights. |
+| Manage group members and settings | `groups:manage` | Change titles and photos, invite or remove people, create links and change admins. |
+| Leave groups | `groups:leave` | Leave these groups as you. This does not erase them. |
 | Send and react | `messages:send` | Act on messages **as you** in its chats: send messages and files, forward, edit and delete what you sent, react, and vote in polls. People in those chats see it as you. Shown under its own heading, **Can act as you**, when approving and in the app's detail. |
 | Mark as read | `messages:mark_read` | Mark messages read **as you** in its chats when you read them there. The people who wrote them see read receipts. Under **Can act as you**. |
 | Manage chats | `chats:manage` | Pin, archive and mute its chats, which changes how they appear in your own Telegram apps, and look up a chat by username or phone number. Also under **Can act as you**. |

@@ -111,6 +111,30 @@ import Testing
 }
 
 extension GroupRouteTests {
+    // protects: hidden members must not appear to be a complete roster, and former members must not gain access.
+    @Test func visibilityTracksMembership() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        await app.tdlib.setMe(userId: 11, displayName: "Casey")
+        await app.tdlib.on("getSupergroupFullInfo") { _ in ["can_get_members": true, "has_hidden_members": true] }
+        await app.tdlib.on("getSupergroupMembers") { _ in ["total_count": 0, "members": [JSONObject]()] }
+        let (_, token) = try await app.makeGrant(scopes: [.groupsRead, .groupsManage], chats: .list([Fixtures.groupId]))
+        try await app.application.test(.router) { client in
+            for active in [true, false] {
+                let status: JSONObject = ["@type": "chatMemberStatusRestricted", "is_member": active,
+                                          "permissions": ["can_change_info": true]]
+                await app.tdlib.add(supergroup: JSONBox(["id": Fixtures.groupSupergroupId, "is_channel": false,
+                                                        "status": status, "member_count": 5]))
+                let result = try await client.call(.post, Self.root + "getGroup", token: token, body: ["chat_id": .id(Fixtures.groupId)])
+                #expect(result.json["role"] == "restricted")
+                #expect(result.json["is_member"] == .bool(active))
+                #expect(result.json["members_limited"] == .bool(active))
+                #expect(result.json["actions"]?.arrayValue?.contains("updateGroup") == active)
+            }
+        }
+        #expect(await app.tdlib.requests(ofType: "getSupergroupMembers").count == 1)
+    }
+
     // protects: a Telegram refusal must not look like a successful add, and a removal must not become a ban or a deletion.
     @Test func scopedMembershipOperations() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

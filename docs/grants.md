@@ -344,7 +344,7 @@ Two things the gateway does not guarantee, because it cannot:
 
 | Not supported | Instead |
 |---|---|
-| Any action on the account beyond those in [api.md](api.md#message-and-chat-actions) | Not possible. In particular, nothing joins a group or channel, edits or deletes another person's message, or marks a chat read on its own initiative. |
+| Any action on the account beyond [message and chat actions](api.md#message-and-chat-actions) and [groups](groups.md) | Not possible. In particular, nothing joins a group or channel, edits or deletes another person's message, or marks a chat read on its own initiative. |
 | Changing a grant's scopes or chat list after approval | The user revokes, and the app requests access again. A folder grant follows its folder without this. |
 | Restoring a revoked grant | The app requests access again and receives a new token. |
 | Token expiry or rotation | Tokens are valid until the grant is revoked. |

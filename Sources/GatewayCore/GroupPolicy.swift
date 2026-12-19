@@ -77,6 +77,7 @@ struct GroupPolicy: Sendable {
     let id: Int64
     let me: Int64
     let role: String
+    let isMember: Bool
     let rights: [String]
     let actions: [GroupAction]
     let canCreateLink: Bool
@@ -127,7 +128,8 @@ struct GroupPolicy: Sendable {
         self.basic = basic
         self.id = id
         self.me = me
-        self.role = active ? role : "left"
+        self.role = role
+        self.isMember = active
         self.rights = active ? rights : []
         self.actions = actions.filter { $0.allowed(for: principal) }
         self.canCreateLink = admin && self.actions.contains(.inviteMember)

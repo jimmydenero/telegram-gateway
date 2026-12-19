@@ -309,5 +309,5 @@ reveals that such a chat exists.
 `chats:manage` for chat settings and starting chats), that the grant is still in force, that
 each chat is granted and monitored, the shared rate limit, and a live session. A file to send
 is written to `uploads/` in the data directory for TDLib to read, and removed once Telegram
-answers. Only the admin token's `POST /v1/chats` changes the monitored set; an app's lookup
-never widens its grant.
+answers. The admin token can start monitoring with `POST /v1/chats` or [group creation](groups.md).
+Neither action changes app grants.

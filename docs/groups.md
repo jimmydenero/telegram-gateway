@@ -68,8 +68,11 @@ lifetime. No raw Telegram responses, photos or invite links are stored in them.
 
 ## Members, rights and reconciliation
 
+Check `is_member` separately from `role`. A departed owner or restricted user can retain a role.
 A roster page gives `members_visible`, `members` and `next_offset` (null at the end).
-A hidden roster or departed login gets no list. Telegram may reveal only recent members.
+An inaccessible roster or departed login gets no list. With `members_limited: true`,
+Telegram hides ordinary people from the listing and shows only admins and bots.
+Even without that restriction Telegram may reveal only recent members.
 Rows carry a user id and display name or a chat id, a role, applicable group rights,
 `can_remove` and `can_change_role`. No private contact fields are included.
 Owners cannot leave here. Removal targets ordinary or restricted members. Demote an editable

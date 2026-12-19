@@ -11,12 +11,12 @@ extension MessageSender {
         guard info.type == (policy.basic ? .basicGroup : .supergroup) else { throw GroupPolicy.unsupported }
         var result: JSONObjectValue = [
             "outcome": "details", "chat": info.json(isMonitored: true, includeUser: false),
-            "role": .string(policy.role), "rights": .array(policy.rights.map(JSONValue.string)),
+            "role": .string(policy.role), "is_member": .bool(policy.isMember), "rights": .array(policy.rights.map(JSONValue.string)),
             "actions": .array(policy.actions.map { .string($0.rawValue) }),
-            "can_create_link": .bool(policy.canCreateLink), "members_visible": false,
+            "can_create_link": .bool(policy.canCreateLink), "members_visible": false, "members_limited": false,
             "members": [], "next_offset": .null,
         ]
-        guard policy.role != "left" else { return result }
+        guard policy.isMember else { return result }
         let rows: [JSONObject]
         let more: Bool
         if policy.basic {
@@ -27,6 +27,9 @@ extension MessageSender {
         } else {
             let full = try await groupRequest("getSupergroupFullInfo", ["supergroup_id": policy.id], using: tdlib)
             guard full.object.bool("can_get_members") == true else { return result }
+            if full.object.bool("has_hidden_members") == true && !["admin", "owner"].contains(policy.role) {
+                result["members_limited"] = true
+            }
             let page = try await groupRequest("getSupergroupMembers", [
                 "supergroup_id": policy.id, "offset": offset, "limit": limit,
             ], using: tdlib)

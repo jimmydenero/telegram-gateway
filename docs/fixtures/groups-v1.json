@@ -119,7 +119,9 @@
           "setMemberRole"
         ],
         "can_create_link": true,
+        "is_member": true,
         "members_visible": true,
+        "members_limited": false,
         "next_offset": null,
         "members": [
           {
