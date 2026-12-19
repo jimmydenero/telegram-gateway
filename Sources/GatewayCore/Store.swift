@@ -225,6 +225,34 @@ public actor Store {
         }
     }
 
+    /// Claim before the Telegram request. The store actor serializes even simultaneous
+    /// retries. An interrupted claim is deliberately never treated as a fresh request.
+    func claimGroupCreation(key: String, fingerprint: String) throws -> JSONValue? {
+        if let existing = try meta(key) {
+            let record = try JSONValue.parse(existing)
+            guard record["fingerprint"] == .string(fingerprint) else {
+                throw APIError(status: 409, code: "group_request_conflict", message: "This request id was used with different group details.")
+            }
+            guard let result = record["result"] else {
+                throw APIError(status: 409, code: "group_creation_pending", message: "Creation is in progress or its outcome is unknown. Check Telegram before starting another group.")
+            }
+            return result
+        }
+        try setMeta(key, JSONValue.object(["fingerprint": .string(fingerprint)]).serializedString())
+        return nil
+    }
+
+    /// Commit the receipt and subscription together, without replacing concurrent
+    /// monitoring changes. Replaying the receipt never re-subscribes a removed chat.
+    func recordGroupCreation(key: String, fingerprint: String, result: JSONValue, chat: Int64, now: Date) throws {
+        let record: JSONValue = ["fingerprint": .string(fingerprint), "result": result]
+        try db.write { db in
+            try db.execute(sql: "UPDATE meta SET value = ? WHERE key = ?", arguments: [record.serializedString(), key])
+            try db.execute(sql: "INSERT OR IGNORE INTO monitored_sources (kind, id, added_at) VALUES ('chat', ?, ?)",
+                           arguments: [chat, now.timeIntervalSince1970])
+        }
+    }
+
     // MARK: Monitored set
 
     public func monitoredSet() throws -> MonitoredSet {

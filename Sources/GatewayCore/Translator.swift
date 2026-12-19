@@ -317,7 +317,7 @@ public actor Translator {
             guard !publicIds.isEmpty else { return [] }
             return [.messageDeleted(chatId: chatId, messageIds: publicIds)]
 
-        case "updateChatTitle", "updateChatPhoto":
+        case "updateChatTitle", "updateChatPhoto", "updateChatPermissions", "updateChatMember":
             guard let chatId = update.int64("chat_id") else { return [] }
             chatCache.removeValue(forKey: chatId)
             return [.chatChanged(chatId: chatId)]

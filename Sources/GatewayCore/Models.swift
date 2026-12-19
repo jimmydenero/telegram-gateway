@@ -614,6 +614,7 @@ public enum EventType: String, Codable, Sendable, CaseIterable {
     case messageNew = "message.new"
     case messageEdited = "message.edited"
     case messageDeleted = "message.deleted"
+    case groupChanged = "group.changed"
     case chatUpdated = "chat.updated"
     case monitoringStarted = "monitoring.started"
     case monitoringStopped = "monitoring.stopped"
@@ -626,6 +627,7 @@ public enum EventType: String, Codable, Sendable, CaseIterable {
     public var requiredScope: Scope {
         switch self {
         case .messageNew, .messageEdited, .messageDeleted, .messageReactions, .pollUpdated: .messagesRead
+        case .groupChanged: .groupsRead
         case .chatUpdated, .monitoringStarted, .monitoringStopped, .chatRead, .chatPosition: .chatsRead
         }
     }
@@ -658,6 +660,7 @@ public enum EventPayload: Codable, Sendable, Equatable {
     case messageIds([Int64])
     case chat(ChatInfo, changes: [String])
     case monitoring(MonitoringInfo)
+    case groupChanged
     /// `chat.read` and `chat.position`: the state after the change.
     case chatState(ChatState)
     /// Public message id.
@@ -721,6 +724,8 @@ public struct Event: Codable, Sendable, Equatable {
         case .chat(let info, let changes):
             object["chat"] = info.json(isMonitored: isMonitored, includeUser: includeContact)
             object["changes"] = .array(changes.map { .string($0) })
+        case .groupChanged:
+            object["chat"] = chat.json
         case .monitoring(let info):
             object["chat"] = chat.json
             object["monitoring"] = info.json

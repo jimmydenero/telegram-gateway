@@ -84,7 +84,11 @@ public actor Monitor {
         if !loaded { try? await load() }
         do {
             for translated in try await translator.translate(update: update) {
-                try await apply(translated)
+                if case .chatChanged(let id) = translated, Self.affectsMembership(update.object) {
+                    try await refreshGroup(id, membershipChanged: true)
+                } else {
+                    try await apply(translated)
+                }
             }
         } catch {
             logger.error("update \(update.object.type ?? "?") failed: \(error)")
@@ -186,6 +190,28 @@ public actor Monitor {
     }
 
     // MARK: Chats
+
+    /// The personal client can report rights changes with no member count change.
+    /// Invalidate the roster without publishing member identities in the event log.
+    private static func affectsMembership(_ update: JSONObject) -> Bool {
+        switch update.type {
+        case "updateChatPermissions", "updateChatMember": return true
+        case "updateBasicGroup": return update.object("basic_group")?.object("status") != nil
+        case "updateSupergroup": return update.object("supergroup")?.object("status") != nil
+        case "updateBasicGroupFullInfo": return update.object("basic_group_full_info")?.array("members") != nil
+        default: return false
+        }
+    }
+
+    func refreshGroup(_ chatId: Int64, membershipChanged: Bool) async throws {
+        guard monitored[chatId] != nil else { return }
+        try await refreshChat(chatId)
+        if membershipChanged, let chat = try await store.chat(chatId), chat.type == .basicGroup || chat.type == .supergroup {
+            let now = clock.now
+            try await eventLog.append(Event(type: .groupChanged, occurredAt: now, recordedAt: now,
+                                            chat: chat.summary, payload: .groupChanged))
+        }
+    }
 
     /// Re-reads a chat and emits `chat.updated` with the changed fields. Member-count-only
     /// changes are coalesced to one event per chat per `05:00`; the cache is always updated.

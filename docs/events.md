@@ -583,3 +583,12 @@ reports a deletion twice; the gateway records it once.
 
 The [entities](#entities) in this document are also what an app sends to format text, with
 the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.
+
+### `group.changed`
+
+This event requires `groups:read` and a monitored, granted chat. It carries only the standard
+envelope and chat summary. Discard cached membership and controls for that account and chat,
+then call `getGroup` when needed. Telegram may send several changes together, repeat them or
+omit an individual member update. Refresh when opening the group too. The gateway also issues
+this hint after membership operations, including leave. The usual `chat.updated` event continues
+to carry title, photo and member count changes under `chats:read`.
