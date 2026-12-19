@@ -350,3 +350,21 @@ Two things the gateway does not guarantee, because it cannot:
 | Monitoring secret chats | End-to-end encrypted chats are never monitored, so they can never be granted. |
 
 The limits of the API as a whole are listed in [api.md](api.md#not-supported).
+
+## Groups
+
+Creating a group is an owner action. It starts monitoring the new chat in the chosen account.
+It never edits an app's chat list, scopes or folder selection. As for other chats, an existing
+folder grant follows actual Telegram folder membership.
+
+An app must request and receive the following scopes separately for monitored, granted chats.
+
+| Scope | Allows |
+|---|---|
+| `groups:read` | Group details, visible members and their group rights |
+| `groups:manage` | Change title or photo, add members or create invite links, remove members and promote or demote admins |
+| `groups:leave` | Leave the group as the signed-in user |
+
+No previous permission implies these scopes, including `chats:manage` and `messages:send`.
+Each mutation also needs explicit confirmation, the current Telegram user id and the relevant
+Telegram rights. Leaving never requests group deletion or history erasure.

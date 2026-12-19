@@ -754,6 +754,9 @@ public enum Scope: String, Codable, Sendable, CaseIterable, Comparable {
     /// Sending text messages as the user to the granted chats (`MessageSender`).
     case messagesSend = "messages:send"
     case chatsManage = "chats:manage"
+    case groupsRead = "groups:read"
+    case groupsManage = "groups:manage"
+    case groupsLeave = "groups:leave"
     /// Marking messages read as the user, when a person read them (`MessageReader`).
     case messagesMarkRead = "messages:mark_read"
 
