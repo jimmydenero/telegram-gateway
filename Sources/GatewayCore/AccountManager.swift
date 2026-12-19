@@ -753,7 +753,7 @@ public actor AccountManager: TelegramReloading, LinkAccountsProviding {
 
         let translator = Translator(tdlib: host)
         let eventLog = EventLog(store: store, clock: clock)
-        let grants = Grants(store: store, adminToken: adminToken ?? "", clock: clock, accountId: accountId)
+        let grants = Grants(store: store, adminToken: adminToken ?? "", clock: clock, accountId: accountId, tdlib: host)
         let accessRequests = AccessRequests(store: store, grants: grants, clock: clock, accountId: accountId)
         var monitorLogger = Logger(label: "monitor")
         monitorLogger[metadataKey: "account"] = .string(accountId)

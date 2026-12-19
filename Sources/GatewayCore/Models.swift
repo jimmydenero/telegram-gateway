@@ -830,6 +830,8 @@ public struct Grant: Codable, Sendable, Equatable {
     public var scopes: [Scope]
     public var chats: GrantChats
     public var tokenHash: String
+    /// Set only at approval. Never infer authority from whoever occupies the slot later.
+    public internal(set) var deletionUserId: Int64?
     public var webhook: Webhook?
     public var createdAt: Date
     public var lastSeenAt: Date?
@@ -837,7 +839,7 @@ public struct Grant: Codable, Sendable, Equatable {
 
     public init(
         id: String, name: String, description: String, scopes: [Scope], chats: GrantChats, tokenHash: String,
-        webhook: Webhook?, createdAt: Date, lastSeenAt: Date? = nil, revokedAt: Date? = nil
+        webhook: Webhook?, createdAt: Date, lastSeenAt: Date? = nil, revokedAt: Date? = nil, deletionUserId: Int64? = nil
     ) {
         self.id = id
         self.name = name
@@ -845,6 +847,7 @@ public struct Grant: Codable, Sendable, Equatable {
         self.scopes = scopes
         self.chats = chats
         self.tokenHash = tokenHash
+        self.deletionUserId = deletionUserId
         self.webhook = webhook
         self.createdAt = createdAt
         self.lastSeenAt = lastSeenAt

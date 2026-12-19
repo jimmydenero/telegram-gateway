@@ -364,6 +364,12 @@ additional permissions are independent. Each applies only to that grant's effect
 | `messages:delete_multiple` | Select several IDs at once, in addition to each applicable direction above |
 | `deletion:both` | Extend an authorized operation to the other side of an eligible private conversation |
 
+Approving any deletion permission requires a signed-in Telegram user. The gateway stores
+that user's numeric ID with the grant. Both preview and execution check the current login
+against that ID. A different user in the same account slot needs a new approval, even
+when the chat ID is identical. A grant with deletion permissions but no recorded user
+also requires a new approval.
+
 No existing grant gains any of these permissions. For a request containing any of them,
 the approval must explicitly list the approved scopes, even when approving a smaller set.
 Use `tgw requests approve` with the approved list after `--scopes`. An omitted list fails closed. The updated CLI and menu bar app also include `confirm_deletion_scopes: true` when the person selects a deletion scope.

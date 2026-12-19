@@ -67,6 +67,19 @@ import Testing
         #expect(await core.tdlib.requests(ofType: "deleteMessages").isEmpty)
     }
 
+    // protects: a reused slot and a shared peer cannot transfer deletion authority to another login
+    @Test func freshPreviewAfterLoginChange() async throws {
+        let (core, service) = try await setup()
+        let (_, token) = try await core.makeGrant(scopes: [.historyRead, .historyClear], chats: .list([chat]))
+        await core.tdlib.setMe(userId: 999, displayName: "Another")
+        let principal = try await core.grants.authenticate(bearer: token)
+        let error = await apiError { try await service.getDeletionOptions(clear, chat: chat, as: principal) }
+        #expect(error?.code == "deletion_grant_mismatch")
+        #expect(await core.tdlib.requests(ofType: "deleteChatHistory").isEmpty)
+        let (newGrant, _) = try await core.makeGrant(scopes: [.historyRead, .historyClear], chats: .list([chat]))
+        _ = try await confirmed(service, clear, as: .app(newGrant))
+    }
+
     // protects: stale, expired or cross-login confirmations never wipe newer or unrelated history
     @Test(arguments: ["latest", "intervening", "expired", "login", "revoked", "scope", "unsupported"])
     func invalidated(_ reason: String) async throws {

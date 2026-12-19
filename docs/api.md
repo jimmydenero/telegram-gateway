@@ -1180,6 +1180,7 @@ history and chat state. Never resubmit to repair caches.
 | Failure | Handling |
 | --- | --- |
 | 400 invalid_request, 401 or 403 | Correct the inputs or access. Never widen the grant automatically. |
+| 403 deletion_grant_mismatch | The deletion grant lacks a matching Telegram user ID. Request new approval for the current login. |
 | 409 stale_confirmation | A token expired, was consumed, was lost on restart or eviction, conflicts with another operation, or no longer matches the chat or account. Refresh and ask the person again. |
 | 501 deletion_unsupported | The client cannot establish the required rights. Disable the action. |
 | 502 deletion_refused, 429 rate_limited or 503 | Show the refusal or unavailable state. No automatic retry. |

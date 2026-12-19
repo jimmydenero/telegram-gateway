@@ -24,8 +24,8 @@ public actor DeletionService {
 
     public func getDeletionOptions(_ body: JSONObjectValue, chat: Int64, as principal: Principal) async throws -> JSONValue {
         let target = try DeletionTarget(body, chat: chat)
-        let client = try await checkedClient(chat, principal)
-        let snapshot = try await inspect(target, using: client)
+        let (client, grant) = try await checkedClient(chat, principal)
+        let snapshot = try await inspect(target, using: client, grant: grant)
         let required = snapshot.requiredScopes(target)
         let fresh = try await checkedGrant(chat, principal)
         let missing = required.filter { fresh.grant?.has($0) == false }.sorted()
@@ -68,8 +68,8 @@ public actor DeletionService {
         // Consume before the first suspension. Neither a lost reply nor a restart can replay it.
         tickets[token] = nil
         defer { busy.remove(chat) }
-        let client = try await checkedClient(chat, principal)
-        let snapshot = try await inspect(target, using: client)
+        let (client, grant) = try await checkedClient(chat, principal)
+        let snapshot = try await inspect(target, using: client, grant: grant)
         guard snapshot == ticket.snapshot, snapshot.permits(target) else { throw DeletionSnapshot.stale }
         let fresh = try await checkedGrant(chat, principal)
         for scope in snapshot.requiredScopes(target) { try await sender.grants.require(scope, fresh) }
@@ -118,19 +118,19 @@ public actor DeletionService {
         return fresh
     }
 
-    private func checkedClient(_ chat: Int64, _ principal: Principal) async throws -> any TDLibRequesting {
-        _ = try await checkedGrant(chat, principal)
+    private func checkedClient(_ chat: Int64, _ principal: Principal) async throws -> (any TDLibRequesting, Grant?) {
+        let fresh = try await checkedGrant(chat, principal)
         let client = try await sender.limitAndRequireLive(principal)
         guard await sender.telegram.connectionState() == .ready else { throw DeletionSnapshot.stale }
         // Pin the actual client. A host is a forwarding proxy that can switch logins
         // between getMe and the destructive call.
-        if let host = client as? TelegramHost { return try await host.deletionClient() }
-        return client
+        if let host = client as? TelegramHost { return (try await host.deletionClient(), fresh.grant) }
+        return (client, fresh.grant)
     }
 
-    private func inspect(_ target: DeletionTarget, using client: any TDLibRequesting) async throws -> DeletionSnapshot {
+    private func inspect(_ target: DeletionTarget, using client: any TDLibRequesting, grant: Grant?) async throws -> DeletionSnapshot {
         do {
-            return try await readSnapshot(target, using: client)
+            return try await readSnapshot(target, using: client, grant: grant)
         } catch let error as TDLibError {
             if let wait = APIError.floodWait(code: error.code, message: error.message) { throw wait }
             if error.code == 404 { throw DeletionSnapshot.stale }
@@ -138,10 +138,13 @@ public actor DeletionService {
         }
     }
 
-    private func readSnapshot(_ target: DeletionTarget, using client: any TDLibRequesting) async throws -> DeletionSnapshot {
+    private func readSnapshot(_ target: DeletionTarget, using client: any TDLibRequesting, grant: Grant?) async throws -> DeletionSnapshot {
         let revision = await monitor.historyRevision(target.chat)
-        let me = try await client.request("getMe")
-        guard me.object.type == "user", let user = me.object.int64("id"), user > 0 else { throw DeletionSnapshot.unsupported }
+        let user = try await DeletionSnapshot.currentUser(using: client)
+        if let grant, grant.scopes.contains(where: \.isDeletion), grant.deletionUserId != user {
+            throw APIError(status: 403, code: "deletion_grant_mismatch",
+                           message: "Approve a new deletion grant for this Telegram user.")
+        }
         var items: [DeletionItem] = []
         for id in target.ids {
             let fields: JSONObject = ["chat_id": target.chat, "message_id": id]

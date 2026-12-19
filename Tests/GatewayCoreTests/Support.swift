@@ -23,7 +23,7 @@ struct Core {
         await Fixtures.populate(tdlib)
         translator = Translator(tdlib: tdlib)
         eventLog = EventLog(store: store, clock: clock)
-        grants = Grants(store: store, adminToken: Core.adminToken, clock: clock)
+        grants = Grants(store: store, adminToken: Core.adminToken, clock: clock, tdlib: tdlib)
         accessRequests = AccessRequests(store: store, grants: grants, clock: clock)
         monitor = Monitor(store: store, eventLog: eventLog, translator: translator, tdlib: tdlib, clock: clock)
         try await monitor.load()

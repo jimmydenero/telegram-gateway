@@ -30,7 +30,7 @@ struct App {
         telegram = FakeTelegram(state: .ready, tdlib: tdlib)
         let translator = Translator(tdlib: tdlib)
         let eventLog = EventLog(store: store, clock: clock)
-        let grants = Grants(store: store, adminToken: App.adminToken, clock: clock)
+        let grants = Grants(store: store, adminToken: App.adminToken, clock: clock, tdlib: tdlib)
         let monitor = Monitor(store: store, eventLog: eventLog, translator: translator, tdlib: tdlib, clock: clock)
         try await monitor.load()
         var logger = Logger(label: "test")

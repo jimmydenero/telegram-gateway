@@ -89,6 +89,12 @@ struct DeletionSnapshot: Equatable, Sendable {
     static let unsupported = APIError(status: 501, code: "deletion_unsupported", message: "This client cannot establish deletion rights.")
     static let stale = APIError(status: 409, code: "stale_confirmation", message: "Check the current chat and confirm again.")
 
+    static func currentUser(using client: any TDLibRequesting) async throws -> Int64 {
+        let me = try await client.request("getMe")
+        guard me.object.type == "user", let id = me.object.int64("id"), id > 0 else { throw unsupported }
+        return id
+    }
+
     let user: Int64
     let type: ChatType
     let last: Int64

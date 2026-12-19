@@ -175,6 +175,9 @@ public actor Store {
         migrator.registerMigration("v2-chat-state") { db in
             try db.execute(sql: "ALTER TABLE chats ADD COLUMN state TEXT")
         }
+        migrator.registerMigration("v3-deletion-user") { db in
+            try db.execute(sql: "ALTER TABLE grants ADD COLUMN deletion_user_id INTEGER")
+        }
         try migrator.migrate(db)
     }
 
@@ -653,22 +656,22 @@ public actor Store {
             g.name, g.description, scopes, mode, chatIds, folderId, g.tokenHash,
             w?.url, w?.secret, w?.state.rawValue, w?.cursorSeq, Store.seconds(w?.lastDeliveryAt), w?.lastError,
             Store.seconds(w?.pausedAt), Store.seconds(w?.failingSince),
-            g.createdAt.timeIntervalSince1970, Store.seconds(g.lastSeenAt), Store.seconds(g.revokedAt), g.id,
+            g.createdAt.timeIntervalSince1970, Store.seconds(g.lastSeenAt), Store.seconds(g.revokedAt), g.deletionUserId, g.id,
         ]
         try db.write { db in
             if insert {
                 try db.execute(sql: """
                     INSERT INTO grants (name, description, scopes, chat_mode, chat_ids, folder_id, token_hash,
                         webhook_url, webhook_secret, webhook_state, webhook_cursor_seq, webhook_last_delivery_at,
-                        webhook_last_error, webhook_paused_at, webhook_failing_since, created_at, last_seen_at, revoked_at, id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        webhook_last_error, webhook_paused_at, webhook_failing_since, created_at, last_seen_at, revoked_at, deletion_user_id, id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: arguments)
             } else {
                 try db.execute(sql: """
                     UPDATE grants SET name = ?, description = ?, scopes = ?, chat_mode = ?, chat_ids = ?, folder_id = ?,
                         token_hash = ?, webhook_url = ?, webhook_secret = ?, webhook_state = ?, webhook_cursor_seq = ?,
                         webhook_last_delivery_at = ?, webhook_last_error = ?, webhook_paused_at = ?, webhook_failing_since = ?,
-                        created_at = ?, last_seen_at = ?, revoked_at = ?
+                        created_at = ?, last_seen_at = ?, revoked_at = ?, deletion_user_id = ?
                     WHERE id = ?
                     """, arguments: arguments)
             }
@@ -734,7 +737,8 @@ public actor Store {
             webhook: webhook,
             createdAt: Date(timeIntervalSince1970: row["created_at"]),
             lastSeenAt: Store.date(row["last_seen_at"]),
-            revokedAt: Store.date(row["revoked_at"])
+            revokedAt: Store.date(row["revoked_at"]),
+            deletionUserId: row["deletion_user_id"]
         )
     }
 

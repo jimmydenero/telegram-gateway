@@ -10,6 +10,7 @@ import Testing
     @Test func implicitApprovalRejected() async throws {
         let app = try await App()
         try await app.monitorDefaults()
+        await app.tdlib.setMe(userId: Fixtures.ownerId, displayName: "Grace")
         let requested: JSONValue = ["history:read", "chats:delete"]
         try await app.application.test(.router) { client in
             let created = try await client.call(.post, "/v1/access-requests", body: [
