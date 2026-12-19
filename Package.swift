@@ -103,6 +103,15 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
+            name: "tgwTests",
+            dependencies: [
+                "tgw",
+                "GatewayCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
             name: "TDLibClientTests",
             dependencies: ["TDLibClient"],
             swiftSettings: [.swiftLanguageMode(.v6)]

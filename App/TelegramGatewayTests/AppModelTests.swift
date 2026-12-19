@@ -491,6 +491,20 @@ struct AppModelTests {
 
     // MARK: Apps
 
+    // protects: approving a group's read access must never silently authorize administration or leaving.
+    @Test func groupPermissionsRequireOptIn() throws {
+        let model = AppModel.preview(.loggedIn)
+        var request = Fixtures.groupRequest
+        model.beginApproval(request)
+        let draft = try #require(model.approval)
+        #expect(draft.scopes.isEmpty)
+        #expect(!model.canApprove(draft))
+        request.scopes.append("groups:read")
+        model.beginApproval(request)
+        #expect(model.approval?.scopes == ["groups:read"])
+        #expect(Permission.reading(request.scopes) == ["groups:read"])
+    }
+
     @Test("Approval starts with what the app asked for")
     func approvalDraft() async throws {
         let model = AppModel.preview(.loggedIn)

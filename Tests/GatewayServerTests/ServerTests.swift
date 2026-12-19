@@ -422,6 +422,40 @@ extension TestClientProtocol {
         while (try? await messages.next()) != nil {}
     }
 
+    // protects: a roster-only token must get visibility changes without receiving messages or ordinary chat updates.
+    @Test func groupOnlyStream() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        let (_, token) = try await app.makeGrant(scopes: [.groupsRead], chats: .list([Fixtures.groupId]))
+        func visibility(_ canList: Bool, hidden: Bool) async {
+            let full: JSONObject = ["@type": "supergroupFullInfo", "can_get_members": canList, "has_hidden_members": hidden]
+            await app.deps.monitor.handle(update: JSONBox([
+                "@type": "updateSupergroupFullInfo", "supergroup_id": Fixtures.groupSupergroupId, "supergroup_full_info": full,
+            ]))
+        }
+        await visibility(true, hidden: false)
+        let since = try await app.deps.eventLog.headSeq()
+        _ = try await app.appendMessage(chatId: Fixtures.groupId, id: 42)
+        await app.tdlib.add(chat: Fixtures.supergroupChat(id: Fixtures.groupId, supergroupId: Fixtures.groupSupergroupId,
+                                                        title: "Renamed", isChannel: false))
+        await app.deps.monitor.handle(update: Fixtures.updateChatTitle(chatId: Fixtures.groupId, title: "Renamed"))
+        await visibility(true, hidden: true)
+        await visibility(true, hidden: true)
+        await visibility(false, hidden: true)
+        let events = try await app.deps.eventLog.page(since: since, limit: 10)
+        #expect(events.events.map(\.type) == [.messageNew, .chatUpdated, .groupChanged, .groupChanged])
+        try await app.application.test(.live) { client in
+            let path = "/v1/accounts/default/events/stream?since=\(since)"
+            _ = try await client.ws(path, configuration: .init(additionalHeaders: [.authorization: "Bearer \(token)"])) { inbound, outbound, _ in
+                var messages = inbound.messages(maxSize: 1 << 20).makeAsyncIterator()
+                let backlog = try await WebSocketTests.frames(&messages) { $0["type"] == "caught_up" }
+                #expect(backlog.compactMap { $0["event"]?["type"] } == ["group.changed", "group.changed"])
+                #expect(backlog.last?["type"] == "caught_up")
+                try await outbound.close(.normalClosure, reason: nil)
+            }
+        }
+    }
+
     @Test func resumeWithSinceThenLive() async throws {
         let app = try await App()
         try await app.monitorDefaults()

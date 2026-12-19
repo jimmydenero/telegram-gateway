@@ -696,6 +696,7 @@ chats in its current `effective_chat_ids`, and only the event types its scopes a
 | Event types | Scope needed |
 |---|---|
 | `message.new`, `message.edited`, `message.deleted` | `messages:read` |
+| `group.changed` | `groups:read` |
 | `chat.updated`, `monitoring.started`, `monitoring.stopped` | `chats:read` (a `chat.updated` with `changes: ["user"]`, and the `user` object inside any `chat.updated`, also need `contacts:read`) |
 
 A chat that joins a grant (through its folder) brings its stored events with it; a chat that
@@ -803,7 +804,7 @@ these codes:
 | `1008` | `slow_consumer`: more than 10 000 events behind. | yes | Yes, with `since`. |
 | `4400` | The query string is invalid (`since`, `types` or `chat_id`). | yes, `invalid_request` | No: fix the request. |
 | `4401` | The token is missing, invalid or revoked. | yes: `missing_token`, `invalid_token` or `token_revoked` | No. |
-| `4403` | The grant has neither `messages:read` nor `chats:read`, so there is nothing to stream. | no | No. |
+| `4403` | The grant has no event permission (`messages:read`, `chats:read` or `groups:read`), so there is nothing to stream. | no | No. |
 | `4409` | Too many connections for this token (the limit is 4). | no | Only after closing another connection. |
 | `4410` | `history_pruned` ([Retention](#retention)). | yes, with `details.oldest_seq` | Yes, with `since = oldest_seq - 1`. |
 | `4429` | The token's request budget (600 per minute) is used up. | yes, `rate_limited` | Yes, after `details.retry_after` seconds. |
@@ -1017,6 +1018,13 @@ reflects that on the user's other devices has not been verified
 ([status.md](status.md)).
 
 ---
+
+## Group actions
+
+[Group actions v1](groups.md) defines the account-specific routes, permissions, request
+fields, retry rules and [sample fixtures](fixtures/groups-v1.json). The names are
+`createGroup`, `getGroup`, `updateGroup`, `inviteMember`, `removeMember`, `setMemberRole`
+and `leaveGroup`. Creation uses its own route. `POST /v1/chats` keeps its existing behavior.
 
 ## Message and chat actions
 
@@ -1767,7 +1775,7 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 
 | Not supported | What happens instead |
 |---|---|
-| Showing "typing…", joining or leaving groups and channels, appearing online | Not possible. Marking as read is possible only [on request](#marking-as-read), with `messages:mark_read`. |
+| Showing "typing…", joining existing groups or joining or leaving channels, appearing online | Not possible. Marking as read is possible only [on request](#marking-as-read), with `messages:mark_read`. |
 | Sending several files as one album, scheduling messages, sending into a forum topic | Not supported; each file is its own message. |
 | Editing or deleting other people's messages, even as a group admin | Not possible; only the account's own messages. |
 | Reaching the API from another machine | The gateway listens on `127.0.0.1` only. An app on another machine receives events through a [webhook](#webhooks); the WebSocket, history and media endpoints are reachable only from the Mac that runs the gateway. The one exception is a Volgenic server the user linked with `tgw link add`: the gateway dials it and carries its requests ([link.md](link.md)). |
@@ -1794,8 +1802,8 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 | app | POST | `/v1/me/webhook/resume` | any | Resume a paused webhook |
 | app | GET | `/v1/chats` | `chats:read` | Granted chats |
 | app | GET | `/v1/chats/{chat_id}` | `chats:read` | One chat |
-| app | GET | `/v1/events` | `messages:read` or `chats:read` | Paged backlog |
-| app | GET | `/v1/events/stream` | `messages:read` or `chats:read` | WebSocket stream |
+| app | GET | `/v1/events` | `messages:read`, `chats:read` or `groups:read` | Paged backlog |
+| app | GET | `/v1/events/stream` | `messages:read`, `chats:read` or `groups:read` | WebSocket stream |
 | app | GET | `/v1/chats/{chat_id}/messages` | `history:read` | History from Telegram (backward paging or `around` context) |
 | app | GET | `/v1/messages/search` | `history:read` | Full-text message search (global across visible chats or per chat) |
 | app | POST | `/v1/chats/{chat_id}/messages` | `messages:send` | Send text or a file as the user |
@@ -1806,6 +1814,8 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 | app | POST | `/v1/chats/{chat_id}/messages/{message_id}/poll` | `messages:send` | Vote in a poll, or take the vote back |
 | app | PATCH | `/v1/chats/{chat_id}` | `chats:manage` | Pin, archive or mute a chat |
 | app | POST | `/v1/chats/{chat_id}/read` | `messages:mark_read` | Mark the chat read as the user |
+| app | GET | `/v1/accounts/{account_id}/groups/capabilities` | authenticated | Discover [group actions v1](groups.md) |
+| app | POST | `/v1/accounts/{account_id}/groups/{action}` | [action-specific](groups.md) | Create, inspect, manage or leave a group |
 | app | POST | `/v1/chats` | `chats:manage` | Find a chat by username or phone number |
 | app | GET, HEAD | `/v1/media/{media_id}` | `media:read` | File bytes |
 | admin | GET, POST | `/v1/accounts` | | List accounts or create a new account slot |
