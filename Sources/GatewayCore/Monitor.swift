@@ -175,14 +175,23 @@ public actor Monitor {
             clearedThrough[scopedChat] = max(clearedThrough[scopedChat] ?? 0, through)
             pendingMessages = pendingMessages.filter { $0.value.chat != scopedChat || $0.value.id > through }
         }
-        // A new message may already have arrived. Use the current position and counters.
-        let fresh = try await client.request("getChat", ["chat_id": chat])
-        guard isCurrent(session) else { throw DeletionSnapshot.stale }
-        guard fresh.object.type == "chat", fresh.object.int64("id") == chat else { throw DeletionSnapshot.unsupported }
-        guard let state = await translator.refreshAfterDeletion(chat, fresh), isCurrent(session) else {
-            throw DeletionSnapshot.stale
+        // Leave live updates free to run during getChat. Retry only the read if
+        // one overtakes the response. Sustained activity yields a partial result.
+        for _ in 0..<2 {
+            let revision = await translator.stateRevision(chat)
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            let fresh = try await client.request("getChat", ["chat_id": chat])
+            guard fresh.object.type == "chat", fresh.object.int64("id") == chat else { throw DeletionSnapshot.unsupported }
+
+            await beginPublication(chat)
+            defer { endPublication(chat) }
+            guard isCurrent(session), monitored[chat] != nil else { throw DeletionSnapshot.stale }
+            guard let state = await translator.refreshAfterDeletion(chat, fresh, ifUnchanged: revision) else { continue }
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            try await applyState(chat, state)
+            return
         }
-        try await applyState(chat, state)
+        throw DeletionSnapshot.stale
     }
 
     /// Cursors as they were when the connection was last lost (or at startup). A live update
@@ -322,8 +331,13 @@ public actor Monitor {
             try await store.upsertFolder(folder, now: clock.now)
             try await reconcileMonitored()
 
-        case .chatState(let chatId, let state):
+        case .chatState(let chatId, _):
             guard monitored[chatId] != nil else { return }
+            await beginPublication(chatId)
+            defer { endPublication(chatId) }
+            // A refresh or another update may have replaced the translated
+            // snapshot while this publication waited its turn.
+            guard let state = await translator.state(chatId), isCurrent(session), monitored[chatId] != nil else { return }
             try await applyState(chatId, state)
 
         case .messageReactions(let chatId, let messageId, let reactions):

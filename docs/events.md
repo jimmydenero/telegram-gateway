@@ -600,6 +600,10 @@ reports a partial result, reload history and chat state without repeating the de
 The gateway orders live message publication with removal events for each chat. A
 delayed update for a removed message is suppressed, and unaffected messages can
 still be delivered. Removal deduplication starts fresh for a new Telegram login.
+If a live chat update arrives while the gateway refreshes unread counts and list
+position after deletion, the gateway discards the stale response and fetches the
+chat once more. If the second response is also stale, the gateway preserves the
+live updates and reports a partial result. The deletion itself runs only once.
 
 The [entities](#entities) in this document are also what an app sends to format text, with
 the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.

@@ -118,6 +118,9 @@ public actor Translator {
     /// from `updateNewChat` (or `getChat`) and the chat updates after it. Every chat TDLib
     /// knows, monitored or not; held in memory only.
     private var rawStates: [Int64: RawChatState] = [:]
+    /// A live update can repeat the pre-deletion value while superseding an
+    /// in-flight snapshot. Count it even when it produces no event.
+    private var stateRevisions: [Int64: UInt64] = [:]
     /// `mute_for` of each notification settings scope, for chats that use the default.
     private var scopeMuteFor: [String: Int] = [:]
     /// The last reactions and poll seen per message, so that a view-count change or a repeated
@@ -258,6 +261,7 @@ public actor Translator {
 
         case "updateNewChat":
             guard let chat = update.object("chat"), let chatId = chat.int64("id") else { return [] }
+            stateRevisions[chatId, default: 0] &+= 1
             rawStates[chatId] = RawChatState(chat: chat)
             return chatState(chatId)
 
@@ -413,7 +417,11 @@ public actor Translator {
         return publicIds
     }
 
-    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox) -> ChatState? {
+    func stateRevision(_ chat: Int64) -> UInt64 { stateRevisions[chat] ?? 0 }
+
+    /// Compare and replace on the same actor that consumes live chat updates.
+    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox, ifUnchanged revision: UInt64) -> ChatState? {
+        guard stateRevision(chat) == revision else { return nil }
         chatCache.removeValue(forKey: chat)
         rawStates[chat] = RawChatState(chat: fresh.object)
         return state(chat)
@@ -435,9 +443,10 @@ public actor Translator {
         guard let chatId = update.int64("chat_id") else { return [] }
         if rawStates[chatId] == nil {
             guard let chat = try? await tdlib.request("getChat", ["chat_id": chatId]).object else { return [] }
-            rawStates[chatId] = RawChatState(chat: chat)
+            if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
         }
         guard var raw = rawStates[chatId] else { return [] }
+        stateRevisions[chatId, default: 0] &+= 1
         let before = raw
         change(&raw)
         guard raw != before else { return [] }

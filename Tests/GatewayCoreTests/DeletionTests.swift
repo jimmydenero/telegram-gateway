@@ -289,6 +289,48 @@ import Testing
         #expect(try await core.store.cursor(chatId: chat) == MessageId.toInternal(14))
     }
 
+    // protects: a delayed deletion refresh cannot hide a reopened chat or clear its new unread badge
+    @Test(arguments: [false, true])
+    func delayedDeletionRefresh(_ updateDuringRetry: Bool) async throws {
+        let (core, _) = try await setup()
+        let client = InterleavingClient(core.tdlib)
+        let service = deletionService(core, monitor: core.monitor, client: client)
+        let request = try await confirmed(service, ["operation": "deleteChat", "scope": "self"])
+        await client.beforeReturning("deleteChatHistory") {
+            // Hold the empty chat response while Telegram reopens the conversation.
+            await client.beforeReturning("getChat") {
+                let reopened = Fixtures.withState(DeletionFixtures.chat(last: 16), unread: 2, mentions: 1,
+                    lastReadInbox: 14, positions: [Fixtures.chatPosition(order: "123")])
+                await core.tdlib.add(chat: reopened)
+                await core.monitor.handle(update: Fixtures.updateChatReadInbox(chatId: chat, lastRead: 14, unread: 2))
+                await core.monitor.handle(update: Fixtures.updateChatPosition(chatId: chat, Fixtures.chatPosition(order: "123")))
+                // Release the response outside the coalescing window so a stale
+                // state would also be visible in the subscriber's event stream.
+                core.clock.advance(by: .seconds(12))
+                if updateDuringRetry {
+                    await client.beforeReturning("getChat") {
+                        await core.monitor.handle(update: Fixtures.updateChatReadInbox(chatId: chat, lastRead: 14, unread: 3))
+                        await core.monitor.handle(update: Fixtures.updateChatPosition(chatId: chat, Fixtures.chatPosition(order: "124")))
+                        core.clock.advance(by: .seconds(12))
+                    }
+                }
+            }
+        }
+        let result = try await service.deleteChat(request, chat: chat, as: .admin)
+        #expect(result["outcome"] == (updateDuringRetry ? "partial" : "acknowledged"))
+        #expect(await core.tdlib.requests(ofType: "deleteChatHistory").count == 1)
+        let unread = updateDuringRetry ? 3 : 2
+        let order = updateDuringRetry ? "124" : "123"
+        let state = try #require(try await core.store.chat(chat)?.state)
+        #expect(state.unreadCount == unread && state.order == order)
+        // The mention count is only available from a fresh snapshot.
+        if !updateDuringRetry { #expect(state.unreadMentionCount == 1) }
+        #expect(await core.translator.state(chat) == state)
+        let events = try await core.store.events(since: 0, limit: 20, types: [.chatRead, .chatPosition], chatIds: [chat])
+        #expect(events.last { $0.type == .chatRead }?.json()["unread_count"] == .number(Double(unread)))
+        #expect(events.last { $0.type == .chatPosition }?.json()["order"] == .string(order))
+    }
+
     // protects: a local failure after acknowledgement must not trigger a second deletion
     @Test func partialAfterAcknowledgement() async throws {
         let (core, service) = try await setup()
