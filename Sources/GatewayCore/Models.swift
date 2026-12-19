@@ -756,6 +756,19 @@ public enum Scope: String, Codable, Sendable, CaseIterable, Comparable {
     case chatsManage = "chats:manage"
     /// Marking messages read as the user, when a person read them (`MessageReader`).
     case messagesMarkRead = "messages:mark_read"
+    case historyClear = "history:clear"
+    case chatsDelete = "chats:delete"
+    case deleteIncoming = "messages:delete_incoming"
+    case deleteOutgoing = "messages:delete_outgoing"
+    case deleteMultiple = "messages:delete_multiple"
+    case deleteBoth = "deletion:both"
+
+    var isDeletion: Bool {
+        switch self {
+        case .historyClear, .chatsDelete, .deleteIncoming, .deleteOutgoing, .deleteMultiple, .deleteBoth: true
+        default: false
+        }
+    }
 
     public static func < (lhs: Scope, rhs: Scope) -> Bool { lhs.rawValue < rhs.rawValue }
 }

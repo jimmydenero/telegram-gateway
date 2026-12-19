@@ -350,3 +350,21 @@ Two things the gateway does not guarantee, because it cannot:
 | Monitoring secret chats | End-to-end encrypted chats are never monitored, so they can never be granted. |
 
 The limits of the API as a whole are listed in [api.md](api.md#not-supported).
+
+## Deletion permissions
+
+Deletion options require `history:read` for a granted and monitored chat. The following
+additional permissions are independent. Each applies only to that grant's effective chats.
+
+| Scope | What the person authorizes |
+| --- | --- |
+| `history:clear` | Clear Telegram history while keeping the chat |
+| `chats:delete` | Delete a private conversation including its history and remove it from the chat list |
+| `messages:delete_outgoing` | Delete selected messages sent by this account |
+| `messages:delete_incoming` | Delete selected messages received by this account |
+| `messages:delete_multiple` | Select several IDs at once, in addition to each applicable direction above |
+| `deletion:both` | Extend an authorized operation to the other side of an eligible private conversation |
+
+No existing grant gains any of these permissions. For a request containing any of them,
+the approval must explicitly list the approved scopes, even when approving a smaller set.
+Use `tgw requests approve` with repeated `--scopes` options. An omitted list fails closed.
