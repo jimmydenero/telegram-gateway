@@ -314,7 +314,7 @@ public actor Translator {
             let removed = translateDeletion(chat: chatId, ids: ids.compactMap(Translator.int64))
             return removed.isEmpty ? [] : [.messageDeleted(chatId: chatId, messageIds: removed)]
 
-        case "updateChatTitle", "updateChatPhoto":
+        case "updateChatTitle", "updateChatPhoto", "updateChatPermissions", "updateChatMember":
             guard let chatId = update.int64("chat_id") else { return [] }
             chatCache.removeValue(forKey: chatId)
             return [.chatChanged(chatId: chatId)]
@@ -789,6 +789,12 @@ public actor Translator {
     }
 
     // MARK: Chats and users
+
+    /// A creation receipt can precede getChat availability. Translate incoming
+    /// messages from its known identity without replacing a newer Telegram update.
+    func seedChatIfMissing(_ info: ChatInfo) {
+        if chatCache[info.id] == nil { chatCache[info.id] = info }
+    }
 
     /// The full chat object from TDLib's cache: `getChat`, then the type-specific object for
     /// username and member count. `refresh` bypasses the memo. Throws `chat_not_monitorable`

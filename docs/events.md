@@ -68,6 +68,7 @@ Timestamps are RFC 3339 in UTC ([api.md](api.md#timestamps)). Ids are strings
 | `message.edited` | `message` | A message's text, caption or media is edited. The full message is sent, not a difference. | `messages:read` |
 | `message.deleted` | `message_ids` | Messages removed from this account. | `messages:read` |
 | `history.cleared` | `through_message_id`, `removed_from_list` | Confirmed history deletion. | `messages:read` |
+| `group.changed` | `chat` | Refresh membership and available controls. | `groups:read` |
 | `chat.updated` | `chat` (full), `changes` | The chat's title, username, photo, member count or mute state changes, or a private chat's other person comes online, goes offline or changes their bio. | `chats:read`; the `user` part needs `contacts:read` |
 | `chat.read` | `unread_count`, `unread_mention_count`, `last_read_inbox_message_id`, `last_read_outbox_message_id`, `is_marked_as_unread` | Read state changes, at most once per chat per second. | `chats:read` |
 | `chat.position` | `is_pinned`, `order`, `is_archived` | Main-list order, pin or archive state changes. | `chats:read` |
@@ -607,3 +608,14 @@ live updates and reports a partial result. The deletion itself runs only once.
 
 The [entities](#entities) in this document are also what an app sends to format text, with
 the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.
+
+### `group.changed`
+
+This event requires `groups:read` and a monitored, granted chat. That scope alone permits
+a WebSocket connection. Changes to roster access or hidden membership trigger this event
+even when the title and member count stay the same. It carries only the standard
+envelope and chat summary. Discard cached membership and controls for that account and chat,
+then call `getGroup` when needed. Telegram may send several changes together, repeat them or
+omit an individual member update. Refresh when opening the group too. The gateway also issues
+this hint after membership operations, including leave. The usual `chat.updated` event continues
+to carry title, photo and member count changes under `chats:read`.

@@ -28,6 +28,18 @@ public enum GatewayServer {
             .add(middleware: AuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter, scoped: true))
         AppRoutes(deps: deps).register(on: scoped)
         AppRoutes(deps: deps).registerDeletion(on: scoped)
+        // A changed primary account must never redirect a group action or a creation retry.
+        scoped.get("/groups/capabilities") { _, context in
+            let runtime = try context.requireAccount()
+            return json(try await runtime.groupCapabilities(as: context.requirePrincipal()))
+        }
+        scoped.post("/groups/:action") { request, context in
+            guard let action = GroupAction(rawValue: try context.parameters.require("action")) else { throw APIError.notFound }
+            let runtime = try context.requireAccount()
+            let body = try await jsonBody(request, context, limit: action == .updateGroup ? ActionInput.maxUploadBodyBytes : nil)
+            let result = try await runtime.group(action, body, as: context.requirePrincipal())
+            return json(result, status: action == .createGroup && result["replayed"] == false ? .created : .ok)
+        }
         let scopedAdmin = scoped.group("/admin").add(middleware: AdminOnlyMiddleware())
         AdminRoutes(deps: deps).registerAccountScoped(on: scopedAdmin)
         let scopedAuth = scoped.group("/auth").add(middleware: AdminOnlyMiddleware())

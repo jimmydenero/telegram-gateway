@@ -130,7 +130,7 @@ public actor DeletionService {
         guard await sender.telegram.connectionState() == .ready else { throw DeletionSnapshot.stale }
         // Pin the actual client. A host is a forwarding proxy that can switch logins
         // between getMe and the destructive call.
-        if let host = client as? TelegramHost { return (try await host.deletionClient(), fresh.grant) }
+        if let host = client as? TelegramHost { return (try await host.currentClient(), fresh.grant) }
         return (client, fresh.grant)
     }
 

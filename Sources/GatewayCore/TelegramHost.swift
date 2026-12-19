@@ -190,7 +190,9 @@ public actor TelegramHost: TelegramControl, TDLibRequesting, TelegramReloading {
     public func account() async -> AccountInfo? { await session?.account() }
     public func requesting() async -> (any TDLibRequesting)? { session == nil ? nil : self }
 
-    func deletionClient() async throws -> any TDLibRequesting {
+    /// Bind multi-step actions to the client whose identity and rights they checked.
+    /// A reload or logout must never redirect the write to a replacement client.
+    func currentClient() async throws -> any TDLibRequesting {
         try await required().requireLive()
     }
 

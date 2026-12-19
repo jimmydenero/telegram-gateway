@@ -129,9 +129,9 @@ reports it, next to the message's own timestamp.
 ## Known limitations
 
 - macOS on Apple silicon only, macOS 15 or later.
-- One Telegram account per gateway.
+- [Group actions](groups.md) require an explicit account and have only been exercised offline.
 - Actions cannot send several files as one album, schedule a message, send into a forum
-  topic, join or leave a group or channel, or edit other people's messages. A
+  topic, join an existing group, join or leave a channel, or edit other people's messages. A
   sent message cannot be told apart from one the user typed on their phone.
 - An uploaded file waits in the data directory until Telegram answers. If the gateway stops
   first, the file stays until a start more than `24:00:00` later removes it.

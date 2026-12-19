@@ -9,21 +9,34 @@ import Testing
     // protects: an older approval client echoing every requested scope cannot accidentally grant deletion
     @Test func implicitApprovalRejected() async throws {
         let app = try await App()
-        try await app.monitorDefaults()
-        await app.tdlib.setMe(userId: Fixtures.ownerId, displayName: "Grace")
-        let requested: JSONValue = ["history:read", "chats:delete"]
+        await DeletionFixtures.install(app.tdlib)
+        let chat = Fixtures.privateChatId
+        try await app.deps.monitor.setMonitoredSet(MonitoredSet(chatIds: [chat, Fixtures.groupId]))
+        let requested: JSONValue = ["history:read", "chats:delete", "groups:read", "groups:leave", "deletion:both"]
         try await app.application.test(.router) { client in
             let created = try await client.call(.post, "/v1/access-requests", body: [
                 "name": "Example", "description": "History", "scopes": requested, "requested_chats": "any"
             ])
             let id = try #require(created.json["request_id"]?.stringValue)
             let path = "/v1/admin/access-requests/\(id)/approve"
-            var approval: JSONObjectValue = ["chat_ids": [.id(Fixtures.channelId)], "scopes": requested]
+            var approval: JSONObjectValue = ["chat_ids": [.id(chat), .id(Fixtures.groupId)], "scopes": requested]
             let echo = try await client.call(.post, path, token: App.adminToken, body: .object(approval))
             #expect(echo.status >= 400)
+            // Approve group reads and private chat deletion for self, withholding leave and both copies.
+            approval["scopes"] = ["groups:read", "history:read", "chats:delete"]
             approval["confirm_deletion_scopes"] = true
             let approved = try await client.call(.post, path, token: App.adminToken, body: .object(approval))
-            #expect(approved.json["scopes"]?.arrayValue?.contains("chats:delete") == true)
+            #expect(approved.status == 200)
+            let poll = try await client.call(.get, "/v1/access-requests/\(id)")
+            let token = try #require(poll.json["token"]?.stringValue)
+            let groups = try await client.call(.get, "/v1/accounts/default/groups/capabilities", token: token)
+            #expect(groups.json["actions"] == ["getGroup"])
+            let options = "/v1/accounts/default/chats/\(chat)/deletion/options"
+            let own = try await client.call(.post, options, token: token, body: ["operation": "deleteChat", "scope": "self"])
+            #expect(own.json["confirmation"]?.stringValue != nil)
+            let both = try await client.call(.post, options, token: token, body: ["operation": "deleteChat", "scope": "both"])
+            #expect(both.json["missing_scopes"] == ["deletion:both"])
+            #expect(both.json["confirmation"] == nil)
         }
     }
 

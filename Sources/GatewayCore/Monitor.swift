@@ -30,6 +30,11 @@ public actor Monitor {
     private let logger: Logger
 
     private var monitored: [Int64: MonitoringInfo] = [:]
+    private struct RosterVisibility: Equatable {
+        let canList: Bool?
+        let hidden: Bool?
+    }
+    private var rosterVisibility: [Int64: RosterVisibility] = [:]
     public private(set) var connectionState: ConnectionState = .connecting
     public private(set) var backfill = BackfillStatus()
     private var backfillTask: Task<Void, Never>?
@@ -261,7 +266,11 @@ public actor Monitor {
             } else {
                 for event in try await translator.translate(update: update) {
                     guard isCurrent(session) else { return }
-                    try await apply(event, session: session)
+                    if case .chatChanged(let id) = event, affectsMembership(raw, chatId: id) {
+                        try await refreshGroup(id, membershipChanged: true)
+                    } else {
+                        try await apply(event, session: session)
+                    }
                 }
             }
         } catch {
@@ -383,6 +392,39 @@ public actor Monitor {
     }
 
     // MARK: Chats
+
+    /// The personal client can report rights changes with no member count change.
+    /// Invalidate the roster without publishing member identities in the event log.
+    private func affectsMembership(_ update: JSONObject, chatId: Int64) -> Bool {
+        guard monitored[chatId] != nil else { return false }
+        switch update.type {
+        case "updateChatPermissions", "updateChatMember": return true
+        case "updateBasicGroup": return update.object("basic_group")?.object("status") != nil
+        case "updateSupergroup": return update.object("supergroup")?.object("status") != nil
+        case "updateSupergroupFullInfo":
+            guard let full = update.object("supergroup_full_info") else { return false }
+            let canList = full.bool("can_get_members")
+            let hidden = full.bool("has_hidden_members")
+            guard canList != nil || hidden != nil else { return false }
+            let old = rosterVisibility[chatId]
+            let current = RosterVisibility(canList: canList ?? old?.canList, hidden: hidden ?? old?.hidden)
+            rosterVisibility[chatId] = current
+            return old != current
+        case "updateBasicGroupFullInfo": return update.object("basic_group_full_info")?.array("members") != nil
+        default: return false
+        }
+    }
+
+    func refreshGroup(_ chatId: Int64, membershipChanged: Bool) async throws {
+        guard monitored[chatId] != nil else { return }
+        // A lost permission can also prevent getChat. Invalidate the old roster first.
+        if membershipChanged, let chat = try await store.chat(chatId), chat.type == .basicGroup || chat.type == .supergroup {
+            let now = clock.now
+            try await eventLog.append(Event(type: .groupChanged, occurredAt: now, recordedAt: now,
+                                            chat: chat.summary, payload: .groupChanged))
+        }
+        try await refreshChat(chatId)
+    }
 
     /// Re-reads a chat and emits `chat.updated` with the changed fields. Member-count-only
     /// changes are coalesced to one event per chat per `05:00`; the cache is always updated.
@@ -561,6 +603,7 @@ public actor Monitor {
             revisions[chatId, default: 0] &+= 1
             try await store.deleteCursor(chatId: chatId)
             gapCursors.removeValue(forKey: chatId)
+            rosterVisibility.removeValue(forKey: chatId)
             for key in [Coalesced.read(chatId), .position(chatId)] {
                 pendingEmits.removeValue(forKey: key)?.cancel()
                 emittedAt.removeValue(forKey: key)

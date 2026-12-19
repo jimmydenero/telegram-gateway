@@ -575,6 +575,17 @@ enum Fixtures {
         Folder(id: "5", title: "News", chatIds: ["-1001111111111", "-1003333333333"], isMonitored: false),
     ]
 
+    static var groupRequest: AccessRequest {
+        var request = requests[0]
+        request.name = "Group Calendar"
+        request.description = "Manage a shared group for event planning."
+        request.scopes = ["groups:manage", "groups:leave"]
+        request.requestedChats = .list(["-1001987654321"])
+        request.requestedChatsStatus = request.requestedChatsStatus?.filter { $0.chatId == "-1001987654321" }
+        request.webhookUrl = nil
+        return request
+    }
+
     static let requests: [AccessRequest] = [
         AccessRequest(
             requestId: "req_7Hs2kQm9vL4pX1nB8cR3tY6wZ0aD5eF2gJ4iK7lM9oP", status: .pending,

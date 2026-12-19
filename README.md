@@ -175,8 +175,7 @@ consumer.
 
 ## What it does not do
 
-- **Appear online or show "typing…".** No action does, and nothing joins or leaves a group
-  or channel. Messages are marked read only when someone asks to, never by the gateway on
+- **Appear online or show "typing…".** No action does. [Group creation and membership](docs/groups.md) require explicit authorization. Messages are marked read only when someone asks to, never by the gateway on
   its own.
 - **Analyze anything.** No classification, sentiment or analytics. Apps do that (message search is a filtered pass-through to Telegram's own TDLib search).
 - **Serve other machines directly.** The API listens on `127.0.0.1` only. An app running

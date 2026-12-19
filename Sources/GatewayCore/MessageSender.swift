@@ -42,7 +42,7 @@ public actor MessageSender {
     let accountId: String?
     private let timeout: Duration
 
-    private let uploadDirectory: URL?
+    let uploadDirectory: URL?
     private let extraOutboxDirectories: [URL]
     private var uploads: [Key: URL] = [:]
     private var waiting: [Key: CheckedContinuation<Outcome, Never>] = [:]

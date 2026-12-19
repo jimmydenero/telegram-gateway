@@ -72,8 +72,8 @@ struct EventStream {
             try await writeErrorAndClose(outbound, error, code: 4400)
             return
         }
-        if let grant = principal.grant, !grant.has(.messagesRead), !grant.has(.chatsRead) {
-            try await outbound.close(.unknown(4403), reason: "grant lacks messages:read and chats:read")
+        if let grant = principal.grant, Grants.visibleEventTypes(scopes: grant.scopes).isEmpty {
+            try await outbound.close(.unknown(4403), reason: "grant has no event permissions")
             return
         }
         let slotKey = "ws:\(account.id):\(principal.rateLimitKey)"

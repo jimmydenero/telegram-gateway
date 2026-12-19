@@ -222,7 +222,7 @@ grant takes effect immediately on HTTP, WebSocket and webhooks.
   `force_read`, which marks messages read without opening the chat, so the gateway never
   calls `openChat` and tells Telegram the account is offline. When nothing asks for a read,
   the user's own Telegram apps behave as if the gateway did not exist.
-- **It does not join or leave chats**, and it never creates an account.
+- **It never joins an existing chat or creates an account.** Leaving a group requires a [confirmed request](groups.md).
 - **It does no analysis.** No classification or statistics: that is what apps are for (message search is a filtered pass-through to Telegram's own TDLib search).
 - **It serves multiple Telegram accounts** in one gateway process, each inside its own isolated
   directory (`accounts/<account_id>/`) with a dedicated TDLib client, encrypted database key
@@ -309,5 +309,5 @@ reveals that such a chat exists.
 `chats:manage` for chat settings and starting chats), that the grant is still in force, that
 each chat is granted and monitored, the shared rate limit, and a live session. A file to send
 is written to `uploads/` in the data directory for TDLib to read, and removed once Telegram
-answers. Only the admin token's `POST /v1/chats` changes the monitored set; an app's lookup
-never widens its grant.
+answers. The admin token can start monitoring with `POST /v1/chats` or [group creation](groups.md).
+Neither action changes app grants.

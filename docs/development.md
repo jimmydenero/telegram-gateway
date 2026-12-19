@@ -649,3 +649,38 @@ Choose `self` or `both` explicitly on both commands. Never script an automatic r
 from the file name unless `--mime-type` gives it. `--kind video_note` sends an MP4 as a round video
 note, which takes no caption ([api.md](api.md#sending-files)). `--custom` reads the reaction as a custom
 emoji id. `--for` takes `mm:ss` or `h:mm:ss`.
+
+### Group actions and offline approval check
+
+See [Groups v1](groups.md) for `tgw group` and its HTTP inputs. For native verification
+use a Mac with Xcode, dependencies cached at Package.resolved, and the arm64 TDLib headers
+and library already built by this checkout's vendor script. Use a fresh shell in the
+repository root. The following commands assume the toolchain and caches are prepared.
+Stop on missing prerequisites. They need no Telegram credentials or access to a live daemon.
+
+```sh
+set -eu
+test "$(git -C vendor/tdlib/src rev-parse HEAD)" = "$(cat vendor/tdlib/COMMIT)"
+test -f vendor/tdlib/include/td/telegram/td_json_client.h
+test -f vendor/tdlib/lib/libtdjson.dylib
+test "$(otool -D vendor/tdlib/lib/libtdjson.dylib | tail -1)" = "$PWD/vendor/tdlib/lib/libtdjson.dylib"
+export TGW_HOME="$(mktemp -d)"
+export GIT_ALLOW_PROTOCOL=file
+swift build --disable-automatic-resolution
+swift test --disable-automatic-resolution
+xcodebuild -project App/TelegramGateway.xcodeproj -scheme TelegramGateway \
+  -configuration Debug -derivedDataPath App/.derived -destination 'platform=macOS' \
+  -disableAutomaticPackageResolution -skipPackageUpdates \
+  -only-testing:TelegramGatewayTests/AppModelTests/groupPermissionsRequireOptIn test
+App/.derived/Build/Products/Debug/TelegramGateway.app/Contents/MacOS/TelegramGateway \
+  --snapshot "$TGW_HOME/proof" --only w31-group-permissions
+ls "$TGW_HOME/proof"
+```
+
+Check that Xcode executed the named test. The Debug binary renders the approval sheet
+in-process from `Fixtures.groupRequest` and exits. Both `w31-group-permissions.png`
+and `w31-group-permissions-dark.png` should show Group Calendar, Acme Support and two
+unchecked choices under **Can act as you**. Look for **Manage group members and settings**
+and **Leave groups**. Verify **Approve** is disabled until a permission is chosen.
+A missing image, checked action, truncated control or enabled approval fails the check.
+Use the binary directly as above. The general screenshot script can require Screen Recording.
