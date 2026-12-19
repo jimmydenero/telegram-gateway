@@ -39,8 +39,8 @@ extension MessageSender {
         let users = try values.map { try GroupAction.user($0, excluding: me) }
         guard Set(users).count == users.count else { throw APIError.invalidRequest("user_ids", "duplicates") }
 
-        let key = "group.v1.\(me).\(uuid.uuidString)"
-        let fingerprint = Identifiers.hash(JSONValue.array([.string(title), .array(users.map { .id($0) })]).serializedString())
+        let key = "group.v1.\(uuid.uuidString)"
+        let fingerprint = Identifiers.hash(JSONValue.array([.id(me), .string(title), .array(users.map { .id($0) })]).serializedString())
         let receipt: JSONValue
         let replayed: Bool
         if let previous = try await store.claimGroupCreation(key: key, fingerprint: fingerprint) {

@@ -50,7 +50,8 @@ extension MessageSender {
             try await checkAccess(scope, chats: [chat], as: principal)
         } else if !principal.isAdmin { throw APIError.adminOnly }
 
-        let tdlib = action == .getGroup ? try await telegram.requireLive() : try await limitAndRequireLive(principal)
+        var tdlib = action == .getGroup ? try await telegram.requireLive() : try await limitAndRequireLive(principal)
+        if let host = tdlib as? TelegramHost { tdlib = try await host.currentClient() }
         let me = try await groupIdentity(tdlib)
         var result: JSONObjectValue
         if action != .getGroup, body["telegram_user_id"] != .id(me) {

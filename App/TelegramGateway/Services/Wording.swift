@@ -16,7 +16,7 @@ enum Tone: Equatable, Sendable {
 /// A **scope** (docs/grants.md) in plain words. The identifier appears only as a tooltip.
 enum Permission {
     /// Canonical display order, whatever order the API returned.
-    static let order = ["messages:read", "history:read", "media:read", "chats:read", "contacts:read", "messages:send", "messages:mark_read", "chats:manage"]
+    static let order = ["messages:read", "history:read", "media:read", "chats:read", "contacts:read", "groups:read", "messages:send", "messages:mark_read", "chats:manage", "groups:manage", "groups:leave"]
 
     /// "New messages"
     static func name(_ scope: String) -> String {
@@ -28,6 +28,9 @@ enum Permission {
         case "contacts:read": "Contact details"
         case "messages:send": "Send and react"
         case "messages:mark_read": "Mark as read"
+        case "groups:read": "Group members and rights"
+        case "groups:manage": "Manage group members and settings"
+        case "groups:leave": "Leave groups"
         case "chats:manage": "Manage chats"
         default: scope
         }
@@ -43,6 +46,9 @@ enum Permission {
         case "contacts:read": "The phone number, online or last seen, bio and shared groups of the other person in your private chats"
         case "messages:send": "Sends messages and files as you, forwards, edits and deletes what you sent, reacts and votes; people see it as you"
         case "messages:mark_read": "Mark messages read as you: senders see read receipts"
+        case "groups:read": "Group details, visible members and their rights"
+        case "groups:manage": "Change the title and photo, invite and remove members, create invite links and change admins as you"
+        case "groups:leave": "Leave these groups as you, without deleting them"
         case "chats:manage": "Pins, archives and mutes these chats, and finds chats by username or phone number"
         default: "Not known to this version of the app"
         }
@@ -58,7 +64,7 @@ enum Permission {
 
     /// The permissions that act as the user instead of reading. Shown apart, under
     /// "Can act as you", so they are never mistaken for more kinds of reading.
-    static let actions = ["messages:send", "messages:mark_read", "chats:manage"]
+    static let actions = ["messages:send", "messages:mark_read", "chats:manage", "groups:manage", "groups:leave"]
 
     /// The reading permissions among `scopes`, in display order.
     static func reading(_ scopes: [String]) -> [String] {

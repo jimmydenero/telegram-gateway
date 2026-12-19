@@ -1,0 +1,317 @@
+{
+  "version": 1,
+  "examples": [
+    {
+      "method": "GET",
+      "path": "/v1/accounts/default/groups/capabilities",
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "actions": [
+          "createGroup",
+          "getGroup",
+          "updateGroup",
+          "inviteMember",
+          "removeMember",
+          "setMemberRole",
+          "leaveGroup"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/createGroup",
+      "body": {
+        "request_id": "f92dd6fc-bbab-4057-83e2-b2ad0ae5d073",
+        "title": "Family",
+        "user_ids": [
+          "123456789",
+          "22"
+        ],
+        "confirm": "createGroup",
+        "telegram_user_id": "11"
+      },
+      "status": 201,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "created",
+        "chat": {
+          "id": "-987654321",
+          "type": "basic_group",
+          "title": "Family",
+          "username": null,
+          "member_count": 2,
+          "is_monitored": true,
+          "photo": null,
+          "unread_count": 0,
+          "unread_mention_count": 0,
+          "last_read_inbox_message_id": null,
+          "last_read_outbox_message_id": null,
+          "is_marked_as_unread": false,
+          "is_pinned": false,
+          "order": "0",
+          "is_archived": false,
+          "is_muted": false
+        },
+        "replayed": false,
+        "invitation_outcome": "partial",
+        "members": [
+          {
+            "user_id": "123456789",
+            "outcome": "added"
+          },
+          {
+            "user_id": "22",
+            "outcome": "failed",
+            "premium_would_allow_invite": true,
+            "premium_required_to_send_messages": false
+          }
+        ],
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/getGroup",
+      "body": {
+        "limit": 2,
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "details",
+        "chat": {
+          "id": "-987654321",
+          "type": "basic_group",
+          "title": "Family",
+          "username": null,
+          "member_count": 2,
+          "is_monitored": true,
+          "photo": null,
+          "unread_count": 0,
+          "unread_mention_count": 0,
+          "last_read_inbox_message_id": null,
+          "last_read_outbox_message_id": null,
+          "is_marked_as_unread": false,
+          "is_pinned": false,
+          "order": "0",
+          "is_archived": false,
+          "is_muted": false
+        },
+        "role": "owner",
+        "rights": [
+          "all"
+        ],
+        "actions": [
+          "getGroup",
+          "updateGroup",
+          "inviteMember",
+          "removeMember",
+          "setMemberRole"
+        ],
+        "can_create_link": true,
+        "members_visible": true,
+        "next_offset": null,
+        "members": [
+          {
+            "user_id": "11",
+            "display_name": "Casey",
+            "role": "owner",
+            "rights": [
+              "all"
+            ],
+            "can_remove": false,
+            "can_change_role": false
+          },
+          {
+            "user_id": "123456789",
+            "display_name": "Ada Lovelace",
+            "role": "member",
+            "rights": [],
+            "can_remove": true,
+            "can_change_role": true
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/updateGroup",
+      "body": {
+        "title": "Family calendar",
+        "confirm": "updateGroup",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "updated",
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/updateGroup",
+      "body": {
+        "photo_base64": null,
+        "confirm": "updateGroup",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "updated",
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/inviteMember",
+      "body": {
+        "user_id": "22",
+        "confirm": "inviteMember",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "failed",
+        "members": [
+          {
+            "user_id": "22",
+            "outcome": "failed",
+            "premium_would_allow_invite": true,
+            "premium_required_to_send_messages": false
+          }
+        ],
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/inviteMember",
+      "body": {
+        "create_link": true,
+        "confirm": "inviteMember",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "link_created",
+        "invite_link": "https://example.invalid/invite",
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/setMemberRole",
+      "body": {
+        "user_id": "123456789",
+        "role": "admin",
+        "rights": [
+          "all"
+        ],
+        "confirm": "setMemberRole",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "role_changed",
+        "user_id": "123456789",
+        "role": "admin",
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/setMemberRole",
+      "body": {
+        "user_id": "123456789",
+        "role": "member",
+        "confirm": "setMemberRole",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "role_changed",
+        "user_id": "123456789",
+        "role": "member",
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/removeMember",
+      "body": {
+        "user_id": "123456789",
+        "confirm": "removeMember",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-987654321",
+        "outcome": "removed",
+        "user_id": "123456789",
+        "refresh_pending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/accounts/default/groups/leaveGroup",
+      "body": {
+        "confirm": "leaveGroup",
+        "telegram_user_id": "11",
+        "chat_id": "-1009876543210"
+      },
+      "status": 200,
+      "response": {
+        "version": 1,
+        "account_id": "default",
+        "telegram_user_id": "11",
+        "chat_id": "-1009876543210",
+        "outcome": "left",
+        "refresh_pending": false
+      }
+    }
+  ]
+}

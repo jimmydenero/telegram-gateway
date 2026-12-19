@@ -213,6 +213,9 @@ where you decide exactly what it gets:
   of "Send and react", "Mark as read" and "Manage chats" it asked for. Untick one to let the app do the rest
   without it. (This section is written but has not yet been built or run.)
 
+Group management and leave are listed under **Can act as you**. Each starts unchecked.
+Select only the changes the app should make.
+
 The bar at the bottom summarises the decision ("3 chats · 3 permissions"). **Approve** gives
 the app its access; **Cancel** leaves the request pending.
 

@@ -72,7 +72,7 @@ event log or delivered.](images/grants.png)
 | Send messages and files as the user, forward messages, edit and delete the user's own messages, react and vote in polls, in chats that are both granted to it and monitored, if it holds `messages:send`. | Do any of that in another chat, or edit or delete someone else's message. |
 | Pin, archive and mute its granted chats, and look up a chat by username or phone number, if it holds `chats:manage`. | Add a chat to its grant by looking it up: a chat found that way must already be granted. |
 | Mark its granted chats read as the user when a person using it read them, if it holds `messages:mark_read`. The senders then see read receipts. | Mark any other chat read. |
-| | Make the account appear online, show "typing…", join or leave groups and channels, or act on the account in any other way. |
+| | Make the account appear online, show "typing…", join existing groups or join or leave channels, or act on the account in any other way. |
 
 Three consequences of the rule:
 
@@ -101,6 +101,9 @@ data; the chat set determines from which chats. Both apply to every request.
 | `chats:read` | Chat names and details | Listing granted chats with title, username, member count, read state, position and mute state, and learning when coverage changes. | `GET /v1/chats`, and the `chat.updated`, `chat.read`, `chat.position`, `monitoring.started` and `monitoring.stopped` events. |
 | `messages:send` | Send and react | Acting on messages **as the user** in the granted chats: sending text and files, optionally formatted or as a reply; forwarding (both chats must be granted); editing and deleting the user's own messages; reacting; voting in polls. Everyone in the chat sees these as the user's. | `POST /v1/chats/{chat_id}/messages` and the [message actions](api.md#message-and-chat-actions) |
 | `messages:mark_read` | Mark as read | Marking the granted chats read **as the user**, up to a message or the newest, and optionally clearing unread mentions. The people who wrote the messages see read receipts, and the unread badges clear on the user's other devices. Granted only if the app asked for it. | `POST /v1/chats/{chat_id}/read` |
+| `groups:read` | Group members and rights | Visible members and group rights | [Group details](groups.md) and `group.changed` |
+| `groups:manage` | Manage groups | Edit title or photo, invite, remove, promote and demote | [Group administration](groups.md) |
+| `groups:leave` | Leave groups | Leave as the account user | [Leave](groups.md) |
 | `chats:manage` | Manage chats | Pinning, archiving and muting the granted chats, which changes how they appear in the user's own Telegram apps, and looking up a chat by username or phone number. | `PATCH /v1/chats/{chat_id}`, `POST /v1/chats` |
 
 Until this version `messages:send` allowed sending plain text only. A grant approved then
@@ -317,7 +320,7 @@ These hold by construction. None of them is a setting.
    initiative, and nothing is retried. It marks messages read only on such a request, for
    `tgw read` or an app holding `messages:mark_read`, when a person read the chat. It never
    opens chats in a way Telegram counts as viewing, sets the account online, shows
-   "typing…", or joins or leaves groups and channels.
+   "typing…", or joins an existing group or channel. Group changes and leaving require [separate authorization](#groups).
 4. **The user sees who has what.** Every grant is visible in the menu bar app with its
    scopes, its chats, where it delivers, and when access began.
 5. **Approval is a person's act.** Nothing automated can create or widen a grant.

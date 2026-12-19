@@ -67,6 +67,7 @@ Timestamps are RFC 3339 in UTC ([api.md](api.md#timestamps)). Ids are strings
 | `message.new` | `message` | A message arrives in a monitored chat, including messages the user sends themselves (`is_outgoing: true`), and for each message the gateway finds when catching up after being offline. | `messages:read` |
 | `message.edited` | `message` | A message's text, caption or media is edited. The full message is sent, not a difference. | `messages:read` |
 | `message.deleted` | `message_ids` | Messages are deleted for everyone. | `messages:read` |
+| `group.changed` | `chat` | Refresh membership and available controls. | `groups:read` |
 | `chat.updated` | `chat` (full), `changes` | The chat's title, username, photo, member count or mute state changes, or a private chat's other person comes online, goes offline or changes their bio. | `chats:read`; the `user` part needs `contacts:read` |
 | `chat.read` | `unread_count`, `unread_mention_count`, `last_read_inbox_message_id`, `last_read_outbox_message_id`, `is_marked_as_unread` | Read state changes, at most once per chat per second. | `chats:read` |
 | `chat.position` | `is_pinned`, `order`, `is_archived` | Main-list order, pin or archive state changes. | `chats:read` |

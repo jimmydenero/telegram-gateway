@@ -186,6 +186,12 @@ enum SnapshotRunner {
             return model
         },
 
+        Case(name: "w31-group-permissions", surface: .sheet) {
+            let model = await signedIn(section: .apps)
+            model.beginApproval(Fixtures.groupRequest)
+            return model
+        },
+
         // Gateway.
         Case(name: "w29-gateway", surface: .window) { await signedIn(section: .gateway) },
         Case(name: "w30-gateway-down", surface: .window) {
