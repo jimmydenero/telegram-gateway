@@ -82,6 +82,9 @@ struct MessageProtectionTests {
         await Fixtures.populate(fake)
         let translator = Translator(tdlib: fake)
         let ordinary = message(6, canSave: true)
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent == false)
+        // Reconnect after the chat became protected while updates were unavailable.
+        await translator.clearCaches()
         var group = Fixtures.supergroupChat(id: chat, supergroupId: Fixtures.groupSupergroupId, title: "Group", isChannel: false).object
         group["has_protected_content"] = true
         await fake.add(chat: JSONBox(group))

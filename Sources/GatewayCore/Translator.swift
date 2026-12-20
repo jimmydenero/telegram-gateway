@@ -843,8 +843,13 @@ public actor Translator {
         } catch let error as TDLibError where error.code == 400 || error.code == 404 {
             throw APIError.chatNotMonitorable(chatId)
         }
-        // Updates keep the state current once TDLib has announced the chat.
-        if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
+        // Read state survives reconnects. A fresh chat can add a restriction
+        // missed during the gap, but only a live update should lift one.
+        if rawStates[chatId] == nil {
+            rawStates[chatId] = RawChatState(chat: chat)
+        } else if chat.bool("has_protected_content") == true {
+            rawStates[chatId]?.hasProtectedContent = true
+        }
         let title = chat.string("title") ?? ""
         var photo: ChatPhoto?
         if let big = chat.object("photo")?.object("big"), let uniqueId = big.object("remote")?.string("unique_id"), !uniqueId.isEmpty {
