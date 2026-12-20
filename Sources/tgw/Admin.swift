@@ -44,6 +44,15 @@ enum Admin {
         }
     }
 
+    static func messageSummary(_ message: JSONValue) -> String {
+        let msgId = message["id"]?.stringValue ?? ""
+        let sender = message["sender"]?["display_name"]?.stringValue ?? ""
+        let text = (message["text"]?.stringValue ?? "").replacingOccurrences(of: "\n", with: " ")
+        let media = (message["media"]?.arrayValue ?? []).compactMap { $0["kind"]?.stringValue }.joined(separator: ",")
+        let protected = message["protected_content"] != .bool(false)
+        return "msg=\(msgId) protected_content=\(protected) from=\(sender)\(media.isEmpty ? "" : " [\(media)]") \(text.prefix(120))"
+    }
+
     static func short(_ date: JSONValue?) -> String {
         date?.stringValue ?? "-"
     }

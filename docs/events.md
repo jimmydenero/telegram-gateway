@@ -99,6 +99,7 @@ A text message in a group:
     "date": "2026-09-29T14:03:07Z",
     "edit_date": null,
     "is_outgoing": false,
+    "protected_content": false,
     "text": "@acmebot the export in v2.3 fails on large files, see https://acme.example.com/issues/812 #bug",
     "entities": [
       { "type": "mention", "offset": 0, "length": 8 },
@@ -132,6 +133,7 @@ A channel post with a photo and a caption:
     "date": "2026-09-29T14:03:20Z",
     "edit_date": null,
     "is_outgoing": false,
+    "protected_content": false,
     "text": "v2.4 is out. Release notes: https://acme.example.com/releases/2.4",
     "entities": [ { "type": "url", "offset": 28, "length": 37 } ],
     "reply_to": null,
@@ -188,6 +190,7 @@ The payload is the same as for `message.new`, with `edit_date` set; `occurred_at
     "date": "2026-09-29T14:03:07Z",
     "edit_date": "2026-09-29T14:05:02Z",
     "is_outgoing": false,
+    "protected_content": false,
     "text": "@acmebot the export in v2.3 fails on files over 1 GB, see https://acme.example.com/issues/812 #bug",
     "entities": [
       { "type": "mention", "offset": 0, "length": 8 },
@@ -395,6 +398,7 @@ The same object appears in `message.new`, in `message.edited`, and in the respon
 | `date` | timestamp | When it was sent: Telegram's server time, in whole seconds. |
 | `edit_date` | timestamp or null | When it was last edited. |
 | `is_outgoing` | boolean | `true` when the user's own account sent it. |
+| `protected_content` | boolean | `true` if Telegram restricts saving or the gateway lacks a clear answer, including events stored before this field existed. Only `false` indicates permission to save at the time of translation. A chat restriction overrides message permission. Telegram decides native forwarding separately. |
 | `text` | string | The message text, or the caption of a media message; `""` when there is neither. The characters are plain text; formatting is represented by `entities`. Common service messages have a short English description. |
 | `entities` | array | Spans of `text` with a meaning. See [Entities](#entities). Empty when there are none. |
 | `reply_to` | object or null | The message this one replies to, as `{ "chat_id", "message_id", "quote" }`; `null` when the message is not a reply. It is usually in the same chat, but a reply can point into another chat (a channel's linked discussion group), hence `chat_id`. `quote` is the part of the replied-to message that the sender quoted, as plain text, when they picked one (Telegram lets a person reply to a selected passage); otherwise `null`, and `null` on events recorded before the gateway carried quotes. The replied-to message itself is not included; fetch it through history if you need it. A reply to a story, or to a message the account cannot see, has `reply_to: null`. Send a reply with `reply_to_message_id` ([api.md](api.md#sending-messages)). |

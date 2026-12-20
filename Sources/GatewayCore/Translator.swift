@@ -134,6 +134,7 @@ public actor Translator {
     }
 
     struct RawChatState: Equatable {
+        var hasProtectedContent = false
         var unreadCount = 0
         var unreadMentionCount = 0
         var lastReadInbox: Int64 = 0
@@ -151,6 +152,7 @@ public actor Translator {
 
         /// From a TDLib `chat` object.
         init(chat: JSONObject) {
+            hasProtectedContent = chat.bool("has_protected_content") == true
             unreadCount = chat.int("unread_count") ?? 0
             unreadMentionCount = chat.int("unread_mention_count") ?? 0
             lastReadInbox = chat.int64("last_read_inbox_message_id") ?? 0
@@ -264,6 +266,13 @@ public actor Translator {
             stateRevisions[chatId, default: 0] &+= 1
             rawStates[chatId] = RawChatState(chat: chat)
             return chatState(chatId)
+
+        case "updateChatHasProtectedContent":
+            // Applies to subsequent translations without changing the public chat state.
+            _ = try await changeState(update) { raw in
+                raw.hasProtectedContent = update.bool("has_protected_content") != false
+            }
+            return []
 
         case "updateChatReadInbox":
             return try await changeState(update) { raw in
@@ -532,9 +541,27 @@ public actor Translator {
             rawContentType: content.type ?? "unknown",
             reactions: reactions,
             topicId: topicId,
-            poll: poll
+            poll: poll,
+            protectedContent: rawStates[chatId]?.hasProtectedContent == true || Self.isProtected(m)
         )
         return TranslatedMessage(chat: chat, message: message, media: records)
+    }
+
+    /// At the pinned TDLib revision saving is a message flag. Native forwarding
+    /// is a separate messageProperties decision, enforced by forwardMessages.
+    private static func isProtected(_ message: JSONObject) -> Bool {
+        // Foundation can bridge a JSON number 1 to Bool. Require an actual JSON true.
+        func allowsSaving(_ object: JSONObject) -> Bool {
+            guard let value = object["can_be_saved"] else { return false }
+            return (try? JSONValue.convert(value)) == .bool(true)
+        }
+        guard allowsSaving(message) else { return true }
+        if let ephemeral = message.object("ephemeral_content"), !allowsSaving(ephemeral) { return true }
+        return message.bool("has_protected_content") == true
+            || message.bool("has_protected_content_by_current_user") == true
+            || message.bool("has_protected_content_by_other_user") == true
+            || message.object("self_destruct_type") != nil
+            || message.object("content")?.bool("is_secret") == true
     }
 
     private func translateSender(_ sender: JSONObject?, fallbackChat: ChatInfo) async throws -> Sender {

@@ -41,12 +41,8 @@ struct Search: AsyncParsableCommand {
         let date = Admin.short(message["date"])
         let chatId = message["chat_id"]?.stringValue ?? ""
         let chatTitle = message["chat_title"]?.stringValue ?? ""
-        let msgId = message["id"]?.stringValue ?? ""
-        let sender = message["sender"]?["display_name"]?.stringValue ?? ""
-        let text = (message["text"]?.stringValue ?? "").replacingOccurrences(of: "\n", with: " ")
-        let media = (message["media"]?.arrayValue ?? []).compactMap { $0["kind"]?.stringValue }.joined(separator: ",")
         let chatLabel = chatTitle.isEmpty ? chatId : "\(chatId) \"\(chatTitle)\""
-        return "\(date)  \(chatLabel)  msg=\(msgId) from=\(sender)\(media.isEmpty ? "" : " [\(media)]") \(text.prefix(120))"
+        return "\(date)  \(chatLabel)  \(Admin.messageSummary(message))"
     }
 
     func run() async throws {
