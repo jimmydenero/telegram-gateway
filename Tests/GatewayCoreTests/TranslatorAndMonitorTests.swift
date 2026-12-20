@@ -16,7 +16,7 @@ import Testing
                 Fixtures.entity("textEntityTypeBold", offset: 9, length: 3),
                 Fixtures.entity("textEntityTypeUrl", offset: 49, length: 30),
             ]),
-            replyTo: (Fixtures.groupId, 1519)
+            replyTo: (Fixtures.groupId, 1519), canBeSaved: true
         )
     }
 
@@ -39,6 +39,7 @@ import Testing
         #expect(m.link == "https://t.me/acmecommunity/1523" && m.rawContentType == "messageText")
         #expect(tm.chat.summary == ChatSummary(id: Fixtures.groupId, type: .supergroup, title: "Acme Community", username: "acmecommunity", state: ChatState()))
         let json = m.json
+        #expect(json["protected_content"] == false)
         #expect(json["id"] == "1523" && json["chat_id"] == .string(String(Fixtures.groupId)))
         #expect(json["sender"]?["is_bot"] == false && json["edit_date"] == .null && json["media"] == [])
         #expect(json.objectValue?.keys == ["id", "chat_id", "sender", "date", "edit_date", "is_outgoing", "protected_content", "text", "entities", "reply_to", "forward_from", "media", "media_group_id", "link", "raw_content_type", "reactions", "topic_id", "poll"])

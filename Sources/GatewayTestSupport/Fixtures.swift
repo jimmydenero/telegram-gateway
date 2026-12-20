@@ -314,7 +314,7 @@ public enum Fixtures {
     public static func message(
         chatId: Int64, id: Int64, sender: JSONObject, date: Int = 1_790_000_000, editDate: Int = 0, isOutgoing: Bool = false,
         content: JSONObject, replyTo: (chatId: Int64, messageId: Int64)? = nil, replyQuote: String? = nil, forward: JSONObject? = nil, albumId: String = "0",
-        sendingState: JSONObject? = nil, interactionInfo: JSONObject? = nil, topic: JSONObject? = nil
+        sendingState: JSONObject? = nil, interactionInfo: JSONObject? = nil, topic: JSONObject? = nil, canBeSaved: Bool? = nil
     ) -> JSONBox {
         var object: JSONObject = [
             "@type": "message", "id": MessageId.toInternal(id), "sender_id": sender, "chat_id": chatId,
@@ -328,6 +328,7 @@ public enum Fixtures {
             }
             object["reply_to"] = reply
         }
+        if let canBeSaved { object["can_be_saved"] = canBeSaved }
         if let forward { object["forward_info"] = forward }
         if let sendingState { object["sending_state"] = sendingState }
         if let interactionInfo { object["interaction_info"] = interactionInfo }
