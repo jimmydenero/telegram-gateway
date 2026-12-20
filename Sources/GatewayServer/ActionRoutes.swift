@@ -19,11 +19,6 @@ extension AppRoutes {
         let message = try await account.sender.edit(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), as: context.requirePrincipal())
         return json(["message": message.json])
     }
-    func deleteMessages(_ request: Request, _ context: GatewayRequestContext) async throws -> Response {
-        let account = try context.requireAccount()
-        try await account.sender.delete(jsonBody(request, context), chat: actionChat(context), as: context.requirePrincipal())
-        return noContent()
-    }
     func react(_ request: Request, _ context: GatewayRequestContext, remove: Bool) async throws -> Response {
         let account = try context.requireAccount()
         try await account.sender.react(jsonBody(request, context), chat: actionChat(context), message: actionMessage(context), remove: remove, as: context.requirePrincipal())

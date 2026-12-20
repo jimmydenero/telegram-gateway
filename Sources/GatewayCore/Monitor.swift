@@ -23,7 +23,7 @@ public actor Monitor {
     }
 
     private let store: Store
-    private let eventLog: EventLog
+    private let eventLog: any EventAppending
     private let translator: Translator
     private let tdlib: any TDLibRequesting
     private let clock: any GatewayClock
@@ -39,6 +39,166 @@ public actor Monitor {
     public private(set) var backfill = BackfillStatus()
     private var backfillTask: Task<Void, Never>?
     private var loaded = false
+    private var revisions: [Int64: UInt64] = [:]
+
+    // Actor methods can interleave while awaiting the store. Serialize publication
+    // per chat, but never hold the queue while fetching or translating a page.
+    private var publishers: [Int64: [CheckedContinuation<Void, Never>]] = [:]
+    private var deletionRevisions: [Int64: UInt64] = [:]
+    // TDLib allocates a new client ID after logout. Keep that ID on both buffered
+    // updates and acknowledgements, even if the monitor has yet to see the login.
+    enum Session: Hashable, Sendable {
+        case client(Int64)
+        case observed(UInt64)
+    }
+    private var generation: UInt64 = 0
+    private var authState: AuthState?
+    private var retiredClients = Set<Int64>()
+    private struct SessionChat: Hashable {
+        let session: Session
+        let id: Int64
+    }
+    private struct Removal: Hashable {
+        let chat: SessionChat
+        let id: Int64
+    }
+    private var committedRemovals = BoundedMemo<Removal, Bool>(capacity: 4096)
+    private var clearedThrough: [SessionChat: Int64] = [:]
+    // Keep track of translations already underway so a large removal batch cannot
+    // evict their IDs from the recent-removal cache before they resume.
+    private var pendingMessages: [UUID: Removal] = [:]
+
+    func deletionSession(using client: any TDLibRequesting) async -> Session {
+        if let client = client as? TDLibClient { return .client(Int64(await client.clientId)) }
+        return .observed(generation)
+    }
+
+    private func isCurrent(_ session: Session) -> Bool {
+        switch session {
+        case .client(let id): return !retiredClients.contains(id)
+        case .observed(let captured): return generation == captured
+        }
+    }
+
+    private func observeAuth(_ update: JSONObject, session: Session) {
+        guard update.type == "updateAuthorizationState", let raw = update.object("authorization_state") else { return }
+        let state = AuthState(object: raw)
+        switch session {
+        case .client(let id) where state == .loggingOut || state == .closing || state == .closed:
+            retiredClients.insert(id)
+            clearedThrough = clearedThrough.filter { $0.key.session != session }
+        case .observed where state != .ready && (authState == .ready || authState == nil):
+            generation &+= 1
+            clearedThrough = clearedThrough.filter { $0.key.session != session }
+        default:
+            break
+        }
+        authState = state
+    }
+
+    private func beginPublication(_ chat: Int64) async {
+        if publishers[chat] == nil {
+            publishers[chat] = []
+        } else {
+            await withCheckedContinuation { publishers[chat, default: []].append($0) }
+        }
+    }
+
+    private func endPublication(_ chat: Int64) {
+        if publishers[chat]?.isEmpty == true {
+            publishers[chat] = nil
+        } else {
+            publishers[chat]?.removeFirst().resume()
+        }
+    }
+
+    func historyRevision(_ chat: Int64) -> UInt64 { revisions[chat] ?? 0 }
+
+    /// Count activity even when a new message disappears before the next getChat.
+    private func observeHistory(_ update: JSONObject) {
+        switch update.type {
+        case "updateNewMessage", "updateMessageSendSucceeded", "updateMessageSendFailed",
+             "updateChatLastMessage", "updateMessageContent", "updateMessageEdited", "updateDeleteMessages":
+            if let chat = update.int64("chat_id") ?? update.object("message")?.int64("chat_id"), monitored[chat] != nil {
+                revisions[chat, default: 0] &+= 1
+            }
+        default: break
+        }
+    }
+
+    private func endDeletion(_ chat: Int64) {
+        // Invalidate even a page fetched while the append was suspended or failed.
+        deletionRevisions[chat, default: 0] &+= 1
+        endPublication(chat)
+    }
+
+    /// Provider updates and acknowledgements can overlap or arrive in either order.
+    private func publishDeletion(_ chat: SessionChat, ids: [Int64]) async throws {
+        await beginPublication(chat.id)
+        defer { endDeletion(chat.id) }
+        guard isCurrent(chat.session) else { throw DeletionSnapshot.stale }
+        guard monitored[chat.id] != nil else { throw APIError.chatNotGranted }
+        var seen = Set<Int64>()
+        let pending = ids.filter { seen.insert($0).inserted && committedRemovals[Removal(chat: chat, id: $0)] != true }
+        guard !pending.isEmpty else { return }
+        let summary = try await summary(chat.id)
+        guard isCurrent(chat.session) else { throw DeletionSnapshot.stale }
+        let now = clock.now
+        try await eventLog.append(Event(type: .messageDeleted, occurredAt: now, recordedAt: now,
+                                        chat: summary, payload: .messageIds(pending)))
+        // A failed provider write must leave the acknowledgement free to retry.
+        guard isCurrent(chat.session) else { throw DeletionSnapshot.stale }
+        for id in pending { committedRemovals[Removal(chat: chat, id: id)] = true }
+        pendingMessages = pendingMessages.filter { $0.value.chat != chat || !seen.contains($0.value.id) }
+    }
+
+    /// Only called after TDLib Ok. Keep the event log and backfill cursor intact.
+    func reconcileDeletion(
+        _ target: DeletionTarget, through last: Int64, using client: any TDLibRequesting, session: Session
+    ) async throws {
+        let chat = target.chat
+        let scopedChat = SessionChat(session: session, id: chat)
+        if let client = client as? TDLibClient, await client.authState != .ready { throw DeletionSnapshot.stale }
+        guard isCurrent(session) else { throw DeletionSnapshot.stale }
+        revisions[chat, default: 0] &+= 1
+        guard monitored[chat] != nil else { throw APIError.chatNotGranted }
+        if target.operation == .deleteMessages {
+            let ids = await translator.translateDeletion(chat: chat, ids: target.ids)
+            try await publishDeletion(scopedChat, ids: ids)
+        } else {
+            await beginPublication(chat)
+            defer { endDeletion(chat) }
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            guard monitored[chat] != nil else { throw APIError.chatNotGranted }
+            let summary = try await summary(chat)
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            let now = clock.now
+            let through = MessageId.toPublic(last)
+            try await eventLog.append(Event(type: .historyCleared, occurredAt: now, recordedAt: now, chat: summary,
+                payload: .history(through: through, removed: target.operation == .deleteChat)))
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            clearedThrough[scopedChat] = max(clearedThrough[scopedChat] ?? 0, through)
+            pendingMessages = pendingMessages.filter { $0.value.chat != scopedChat || $0.value.id > through }
+        }
+        // Leave live updates free to run during getChat. Retry only the read if
+        // one overtakes the response. Sustained activity yields a partial result.
+        for _ in 0..<2 {
+            let revision = await translator.stateRevision(chat)
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            let fresh = try await client.request("getChat", ["chat_id": chat])
+            guard fresh.object.type == "chat", fresh.object.int64("id") == chat else { throw DeletionSnapshot.unsupported }
+
+            await beginPublication(chat)
+            defer { endPublication(chat) }
+            guard isCurrent(session), monitored[chat] != nil else { throw DeletionSnapshot.stale }
+            guard let state = await translator.refreshAfterDeletion(chat, fresh, ifUnchanged: revision) else { continue }
+            guard isCurrent(session) else { throw DeletionSnapshot.stale }
+            try await applyState(chat, state)
+            return
+        }
+        throw DeletionSnapshot.stale
+    }
+
     /// Cursors as they were when the connection was last lost (or at startup). A live update
     /// that arrives before the backfill runs advances the cursor past messages we never saw;
     /// the backfill starts from this snapshot instead.
@@ -55,7 +215,7 @@ public actor Monitor {
     private var pendingEmits: [Coalesced: Task<Void, Never>] = [:]
 
     public init(
-        store: Store, eventLog: EventLog, translator: Translator, tdlib: any TDLibRequesting,
+        store: Store, eventLog: any EventAppending, translator: Translator, tdlib: any TDLibRequesting,
         clock: any GatewayClock = SystemClock(), logger: Logger = Logger(label: "monitor")
     ) {
         self.store = store
@@ -87,20 +247,54 @@ public actor Monitor {
     /// the stream.
     public func handle(update: JSONBox) async {
         if !loaded { try? await load() }
+        let raw = update.object
+        let session = raw.int64("@client_id").map(Session.client) ?? .observed(generation)
+        observeAuth(raw, session: session)
+        observeHistory(raw)
         do {
-            for translated in try await translator.translate(update: update) {
-                if case .chatChanged(let id) = translated, affectsMembership(update.object, chatId: id) {
-                    try await refreshGroup(id, membershipChanged: true)
-                } else {
-                    try await apply(translated)
+            if let removal = messagePublication(raw, session: session) {
+                let work = UUID()
+                pendingMessages[work] = removal
+                defer { pendingMessages[work] = nil }
+                let events = try await translator.translate(update: update)
+                await beginPublication(removal.chat.id)
+                defer { endPublication(removal.chat.id) }
+                guard pendingMessages[work] != nil, isCurrent(session),
+                      committedRemovals[removal] != true,
+                      removal.id > clearedThrough[removal.chat, default: 0] else { return }
+                for event in events { try await apply(event, session: session) }
+            } else {
+                for event in try await translator.translate(update: update) {
+                    guard isCurrent(session) else { return }
+                    if case .chatChanged(let id) = event, affectsMembership(raw, chatId: id) {
+                        try await refreshGroup(id, membershipChanged: true)
+                    } else {
+                        try await apply(event, session: session)
+                    }
                 }
             }
         } catch {
-            logger.error("update \(update.object.type ?? "?") failed: \(error)")
+            logger.error("update \(raw.type ?? "?") failed: \(error)")
         }
     }
 
-    private func apply(_ translated: Translated) async throws {
+    private func messagePublication(_ update: JSONObject, session: Session) -> Removal? {
+        switch update.type {
+        case "updateNewMessage", "updateMessageSendSucceeded", "updateMessageEdited",
+             "updateMessageContent", "updateMessageInteractionInfo":
+            break
+        default:
+            return nil
+        }
+        let message = update.object("message")
+        guard let chat = message?.int64("chat_id") ?? update.int64("chat_id"),
+              let internalId = message?.int64("id") ?? update.int64("message_id") else { return nil }
+        let id = MessageId.toPublic(internalId)
+        guard id > 0 else { return nil }
+        return Removal(chat: SessionChat(session: session, id: chat), id: id)
+    }
+
+    private func apply(_ translated: Translated, session: Session) async throws {
         switch translated {
         case .messageNew(let tm):
             guard monitored[tm.chat.id] != nil else { return }
@@ -118,9 +312,7 @@ public actor Monitor {
 
         case .messageDeleted(let chatId, let ids):
             guard monitored[chatId] != nil else { return }
-            let summary = try await summary(chatId)
-            let now = clock.now
-            try await eventLog.append(Event(type: .messageDeleted, occurredAt: now, recordedAt: now, chat: summary, payload: .messageIds(ids)))
+            try await publishDeletion(SessionChat(session: session, id: chatId), ids: ids)
 
         case .chatChanged(let chatId):
             guard monitored[chatId] != nil else { return }
@@ -148,8 +340,13 @@ public actor Monitor {
             try await store.upsertFolder(folder, now: clock.now)
             try await reconcileMonitored()
 
-        case .chatState(let chatId, let state):
+        case .chatState(let chatId, _):
             guard monitored[chatId] != nil else { return }
+            await beginPublication(chatId)
+            defer { endPublication(chatId) }
+            // A refresh or another update may have replaced the translated
+            // snapshot while this publication waited its turn.
+            guard let state = await translator.state(chatId), isCurrent(session), monitored[chatId] != nil else { return }
             try await applyState(chatId, state)
 
         case .messageReactions(let chatId, let messageId, let reactions):
@@ -403,6 +600,7 @@ public actor Monitor {
         for chatId in previous.keys.sorted() where current[chatId] == nil {
             guard let info = previous[chatId] else { continue }
             let chat = try await summary(chatId)
+            revisions[chatId, default: 0] &+= 1
             try await store.deleteCursor(chatId: chatId)
             gapCursors.removeValue(forKey: chatId)
             rosterVisibility.removeValue(forKey: chatId)
@@ -481,8 +679,17 @@ public actor Monitor {
             return
         }
         var from = min(cursor, gapCursor ?? cursor)
-        for _ in 0..<100 {
+        var pages = 0
+        while pages < 100 {
+            let revision = deletionRevisions[chatId, default: 0]
             let page = try await translator.history(chatId: chatId, fromInternalId: from, offset: -99, limit: 100)
+            await beginPublication(chatId)
+            defer { endPublication(chatId) }
+            guard monitored[chatId] != nil else { return }
+            // Keep the same gap cursor on a stale page. A later live update may
+            // already have advanced the stored cursor past unselected messages.
+            guard deletionRevisions[chatId, default: 0] == revision else { continue }
+            pages += 1
             let newer = page
                 .map { ($0, MessageId.toInternal($0.message.id)) }
                 .filter { $0.1 > from }

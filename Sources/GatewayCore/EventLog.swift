@@ -1,10 +1,16 @@
 import Foundation
 
+/// The monitor needs only the durable append boundary.
+public protocol EventAppending: Sendable {
+    @discardableResult
+    func append(_ event: Event) async throws -> Int64
+}
+
 /// The append-only event log (docs/api.md "Events"). Wraps the store's `events` table with the
 /// contract's semantics — exclusive `since`, `410 history_pruned` below the oldest retained
 /// `seq` — and a per-process broadcast so WebSocket streams and the webhook dispatcher learn
 /// about new events without polling.
-public actor EventLog {
+public actor EventLog: EventAppending {
     /// One page of the log.
     public struct Page: Sendable, Equatable {
         public var events: [Event]

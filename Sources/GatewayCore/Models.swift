@@ -614,6 +614,7 @@ public enum EventType: String, Codable, Sendable, CaseIterable {
     case messageNew = "message.new"
     case messageEdited = "message.edited"
     case messageDeleted = "message.deleted"
+    case historyCleared = "history.cleared"
     case groupChanged = "group.changed"
     case chatUpdated = "chat.updated"
     case monitoringStarted = "monitoring.started"
@@ -626,7 +627,7 @@ public enum EventType: String, Codable, Sendable, CaseIterable {
     /// The scope a grant needs to receive this type (docs/events.md "Event types").
     public var requiredScope: Scope {
         switch self {
-        case .messageNew, .messageEdited, .messageDeleted, .messageReactions, .pollUpdated: .messagesRead
+        case .messageNew, .messageEdited, .messageDeleted, .historyCleared, .messageReactions, .pollUpdated: .messagesRead
         case .groupChanged: .groupsRead
         case .chatUpdated, .monitoringStarted, .monitoringStopped, .chatRead, .chatPosition: .chatsRead
         }
@@ -658,6 +659,7 @@ public struct MonitoringInfo: Codable, Sendable, Equatable {
 public enum EventPayload: Codable, Sendable, Equatable {
     case message(Message)
     case messageIds([Int64])
+    case history(through: Int64, removed: Bool)
     case chat(ChatInfo, changes: [String])
     case monitoring(MonitoringInfo)
     case groupChanged
@@ -718,6 +720,10 @@ public struct Event: Codable, Sendable, Equatable {
         case .message(let message):
             object["chat"] = chat.json
             object["message"] = message.json
+        case .history(let through, let removed):
+            object["chat"] = chat.json
+            object["through_message_id"] = .id(through)
+            object["removed_from_list"] = .bool(removed)
         case .messageIds(let ids):
             object["chat"] = chat.json
             object["message_ids"] = .array(ids.map { .id($0) })
@@ -764,6 +770,19 @@ public enum Scope: String, Codable, Sendable, CaseIterable, Comparable {
     case groupsLeave = "groups:leave"
     /// Marking messages read as the user, when a person read them (`MessageReader`).
     case messagesMarkRead = "messages:mark_read"
+    case historyClear = "history:clear"
+    case chatsDelete = "chats:delete"
+    case deleteIncoming = "messages:delete_incoming"
+    case deleteOutgoing = "messages:delete_outgoing"
+    case deleteMultiple = "messages:delete_multiple"
+    case deleteBoth = "deletion:both"
+
+    public var isDeletion: Bool {
+        switch self {
+        case .historyClear, .chatsDelete, .deleteIncoming, .deleteOutgoing, .deleteMultiple, .deleteBoth: true
+        default: false
+        }
+    }
 
     public static func < (lhs: Scope, rhs: Scope) -> Bool { lhs.rawValue < rhs.rawValue }
 }
@@ -819,6 +838,8 @@ public struct Grant: Codable, Sendable, Equatable {
     public var scopes: [Scope]
     public var chats: GrantChats
     public var tokenHash: String
+    /// Set only at approval. Never infer authority from whoever occupies the slot later.
+    public let deletionUserId: Int64?
     public var webhook: Webhook?
     public var createdAt: Date
     public var lastSeenAt: Date?
@@ -826,7 +847,7 @@ public struct Grant: Codable, Sendable, Equatable {
 
     public init(
         id: String, name: String, description: String, scopes: [Scope], chats: GrantChats, tokenHash: String,
-        webhook: Webhook?, createdAt: Date, lastSeenAt: Date? = nil, revokedAt: Date? = nil
+        webhook: Webhook?, createdAt: Date, lastSeenAt: Date? = nil, revokedAt: Date? = nil, deletionUserId: Int64? = nil
     ) {
         self.id = id
         self.name = name
@@ -834,6 +855,7 @@ public struct Grant: Codable, Sendable, Equatable {
         self.scopes = scopes
         self.chats = chats
         self.tokenHash = tokenHash
+        self.deletionUserId = deletionUserId
         self.webhook = webhook
         self.createdAt = createdAt
         self.lastSeenAt = lastSeenAt

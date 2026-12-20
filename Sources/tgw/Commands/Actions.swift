@@ -36,15 +36,6 @@ struct Edit: AsyncParsableCommand {
     func validate() throws { try validateActionIds(values, count: 3) }
     func run() async throws { try await action("PATCH", "/chats/\(values[0])/messages/\(values[1])", ["text": .string(values[2])], account: account.account, yes: yes) }
 }
-struct Delete: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Delete your messages: <chat> <message> […].")
-    @Argument(parsing: .allUnrecognized) var values: [String] = []
-    @Flag var forEveryone = false
-    @Flag(name: .shortAndLong) var yes = false
-    @OptionGroup var account: AccountOptions
-    func validate() throws { try validateActionIds(values, count: nil); for value in values.dropFirst() { try validateMessageId(value) } }
-    func run() async throws { try await action("DELETE", "/chats/\(values[0])/messages", ["message_ids": .array(values.dropFirst().map(JSONValue.string)), "for_everyone": .bool(forEveryone)], account: account.account, yes: yes) }
-}
 struct Forward: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Forward messages: <destination-chat> <source-chat> <message> […].")
     @Argument(parsing: .allUnrecognized) var values: [String] = []

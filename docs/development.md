@@ -616,7 +616,7 @@ Notes for working on the code:
 ### Owner action commands
 
 `tgw` acts on the account through the running gateway's API, with the admin token, like
-`tgw send`. Every command shows what it will do and asks first unless given `--yes`. None
+`tgw send`. Except for the separate deletion preview below, every command shows what it will do and asks first unless given `--yes`. None
 of them loads TDLib. While developing, run them only against your own gateway (its own
 `TGW_HOME` and `TGW_PORT`, without Telegram credentials), never the one signed in to your
 account: they then stop at `403 chat_not_granted` or `503 not_logged_in`, and the tests
@@ -626,7 +626,12 @@ cover the rest with `FakeTDLib`.
 tgw send <chat> [caption] --file <path> [--kind photo] [--mime-type image/jpeg] [--silent]
 tgw forward <to-chat> <from-chat> <message> [message ...] [--send-copy]
 tgw edit <chat> <message> 'Corrected text'
-tgw delete <chat> <message> [message ...] [--for-everyone]
+tgw deletion options --account default --operation clearHistory --scope self <chat>
+tgw deletion clear-history --account default --scope self --confirm <token> <chat>
+tgw deletion options --account default --operation deleteChat --scope both <chat>
+tgw deletion delete-chat --account default --scope both --confirm <token> <chat>
+tgw deletion options --account default --operation deleteMessages --scope self <chat> <id> [id ...]
+tgw deletion delete-messages --account default --scope self --confirm <token> <chat> <id> [id ...]
 tgw react <chat> <message> '👍' [--remove] [--custom] [--big]
 tgw vote <chat> <message> [option ...]        # options count from 0; none takes the vote back
 tgw chat pin <chat> [--undo]
@@ -635,6 +640,10 @@ tgw chat mute <chat> [--for 8:00:00] [--undo]
 tgw chat start <username> [--phone]
 tgw read <chat> [--up-to <message>] [--mentions]   # senders see read receipts
 ```
+
+The [deletion protocol](api.md#delete) replaces `tgw delete`. Use the exact account ID
+from `tgw accounts list`. Review the preview before supplying its one-use confirmation.
+Choose `self` or `both` explicitly on both commands. Never script an automatic refresh.
 
 `send --file` sends a document unless `--kind` says otherwise, and guesses the MIME type
 from the file name unless `--mime-type` gives it. `--kind video_note` sends an MP4 as a round video

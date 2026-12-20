@@ -30,10 +30,12 @@ public actor Grants {
     private let store: Store
     private let clock: any GatewayClock
     private let accountId: String?
+    private let tdlib: (any TDLibRequesting)?
     private var adminTokenHash: String
     private var revocationSubscribers: [UUID: AsyncStream<String>.Continuation] = [:]
 
-    public init(store: Store, adminToken: String, clock: any GatewayClock = SystemClock(), accountId: String? = nil) {
+    public init(store: Store, adminToken: String, clock: any GatewayClock = SystemClock(), accountId: String? = nil, tdlib: (any TDLibRequesting)? = nil) {
+        self.tdlib = tdlib
         self.store = store
         self.clock = clock
         self.accountId = accountId
@@ -168,6 +170,11 @@ public actor Grants {
     /// Creates a grant and its token. The token is returned once; only its hash is stored.
     /// A webhook cursor starts at the current head: the app gets new events only.
     public func create(name: String, description: String, scopes: [Scope], chats: GrantChats, webhookUrl: String?) async throws -> Issued {
+        var deletionUserId: Int64?
+        if scopes.contains(where: \.isDeletion) {
+            guard let tdlib else { throw APIError.notLoggedIn(authState: "unknown") }
+            deletionUserId = try await DeletionSnapshot.currentUser(using: tdlib)
+        }
         let token = Identifiers.token()
         var webhook: Webhook?
         var secret: String?
@@ -178,7 +185,7 @@ public actor Grants {
         }
         let grant = Grant(
             id: Identifiers.grantId(), name: name, description: description, scopes: scopes.sorted(), chats: chats,
-            tokenHash: Identifiers.hash(token), webhook: webhook, createdAt: clock.now
+            tokenHash: Identifiers.hash(token), webhook: webhook, createdAt: clock.now, deletionUserId: deletionUserId
         )
         try await store.insertGrant(grant)
         return Issued(grant: grant, token: token, webhookSecret: secret)

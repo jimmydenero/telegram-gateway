@@ -72,24 +72,6 @@ extension MessageSender {
         return try await translator.translateMessage(result).message
     }
 
-    public func delete(_ body: JSONObjectValue, chat: Int64, as principal: Principal) async throws {
-        let ids = try ActionInput.ids(body)
-        guard body["for_everyone"] != nil else { throw APIError.invalidRequest("for_everyone", "required") }
-        let everyone = try ActionInput.bool(body, "for_everyone")
-        let tdlib = try await authorize(.messagesSend, chats: [chat], as: principal)
-        // Validate the whole batch before deleting anything. messages:send permits own messages.
-        for id in ids {
-            let fields: JSONObject = ["chat_id": chat, "message_id": id]
-            let message = try await perform("getMessage", fields, using: tdlib)
-            guard message.object.bool("is_outgoing") == true else { throw APIError.invalidRequest("message_ids", "only your own messages can be deleted") }
-            let properties = try await perform("getMessageProperties", fields, using: tdlib)
-            let allowed = properties.object.bool(everyone ? "can_be_deleted_for_all_users" : "can_be_deleted_only_for_self") == true
-            guard allowed else { throw APIError.invalidRequest("for_everyone", "Telegram does not permit this deletion") }
-        }
-        try await checkAccess(.messagesSend, chats: [chat], as: principal)
-        _ = try await perform("deleteMessages", ["chat_id": chat, "message_ids": ids, "revoke": everyone], using: tdlib)
-    }
-
     public func react(_ body: JSONObjectValue, chat: Int64, message: Int64, remove: Bool = false, as principal: Principal) async throws {
         let id = try ActionInput.id(["message_id": .id(message)], "message_id", message: true)
         guard (body["emoji"] != nil) != (body["custom_emoji_id"] != nil) else { throw APIError.invalidRequest("reaction", "provide exactly one of emoji and custom_emoji_id") }

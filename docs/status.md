@@ -25,11 +25,14 @@ limitations below should inform deployment decisions.
   Tested with `FakeTDLib` fixtures only; unverified against a live Telegram account.
 
 - **Actions**, new: sending formatted text and files (photos, videos, round video notes,
-  documents, voice notes, audio, animations, stickers), forwarding, editing and deleting the account's own
+  documents, voice notes, audio, animations, stickers), forwarding and editing the account's own
   messages, reactions, poll votes, pinning, archiving and muting chats, and starting a chat
   by username or phone number ([api.md](api.md#message-and-chat-actions)). Each works from
   the library, `tgw`, the HTTP API and the link to Volgenic, and all go through
   `MessageSender`'s checks. Tested with the scripted stand-in for TDLib only; see below.
+
+- **Deletion** uses a [separate preview and confirmation](api.md#delete) for clearing history,
+  removing private chats and deleting received or sent messages. Verified with synthetic fixtures only.
 
 - **Replies**, new: a send takes `reply_to_message_id` and goes out as a native reply, after
   the gateway has checked with `getMessage` that the message replied to exists
@@ -55,7 +58,7 @@ limitations below should inform deployment decisions.
   directory, refuses to run twice on the same data, shuts down cleanly.
 - **The whole API in [api.md](api.md)**: health, the access-request flow, grants and scopes,
   the monitored set and folders, paged events, the WebSocket stream with resume, history,
-  sending and the other actions with `messages:send` and `chats:manage`, media with range requests, webhooks with signatures and retries, the login endpoints,
+  sending and the other actions with `messages:send`, `chats:manage` and [deletion permissions](grants.md#deletion-permissions), media with range requests, webhooks with signatures and retries, the login endpoints,
   pruning, rate limits.
 - **The event log**: numbered events, resume from any sequence number, retention and pruning.
 - **Webhook delivery**: ordered batches, HMAC signatures, the retry schedule, pause and
@@ -63,8 +66,10 @@ limitations below should inform deployment decisions.
 - **Administration** from the menu bar app and from `tgw`: install and inspect the
   LaunchAgent, reload the configuration in place, change the monitored set, approve, deny
   and revoke, follow the event stream, and act as yourself: `tgw send` (also with
-  `--file`), `tgw forward`, `tgw edit`, `tgw delete`, `tgw react`, `tgw vote` and
+  `--file`), `tgw forward`, `tgw edit`, `tgw react`, `tgw vote` and
   `tgw chat pin|archive|mute|start`, each asking first unless `--yes`.
+- **[Deletion](api.md#delete)** requires a preview from `tgw deletion options`. Review it
+  and pass its one-use token to the matching command with `--confirm`. There is no `--yes` bypass.
 - **Marking as read**, new: `POST /v1/chats/{chat_id}/read` with `messages:mark_read`, and
   `tgw read`, through `MessageReader`, the one caller of `viewMessages`. Tested with the
   scripted stand-in for TDLib only; see below.
@@ -128,7 +133,7 @@ reports it, next to the message's own timestamp.
 - macOS on Apple silicon only, macOS 15 or later.
 - [Group actions](groups.md) require an explicit account and have only been exercised offline.
 - Actions cannot send several files as one album, schedule a message, send into a forum
-  topic, join an existing group, join or leave a channel, or edit or delete other people's messages. A
+  topic, join an existing group, join or leave a channel, or edit other people's messages. A
   sent message cannot be told apart from one the user typed on their phone.
 - An uploaded file waits in the data directory until Telegram answers. If the gateway stops
   first, the file stays until a start more than `24:00:00` later removes it.

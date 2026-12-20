@@ -27,6 +27,7 @@ public enum GatewayServer {
         let scoped = router.group("/v1/accounts/:account_id")
             .add(middleware: AuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter, scoped: true))
         AppRoutes(deps: deps).register(on: scoped)
+        AppRoutes(deps: deps).registerDeletion(on: scoped)
         // A changed primary account must never redirect a group action or a creation retry.
         scoped.get("/groups/capabilities") { _, context in
             let runtime = try context.requireAccount()

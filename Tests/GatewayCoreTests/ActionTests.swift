@@ -22,7 +22,6 @@ import Testing
             switch name {
             case "forward": _ = try await sender.forward(["from_chat_id": .id(Fixtures.channelId), "message_ids": ["1530"]], to: Fixtures.channelId, as: principal)
             case "edit": _ = try await sender.edit(["text": "edited", "entities": [["type": "bold", "offset": 0, "length": 6]]], chat: Fixtures.channelId, message: 1530, as: principal)
-            case "delete": try await sender.delete(["message_ids": ["1530"], "for_everyone": true], chat: Fixtures.channelId, as: principal)
             case "react": try await sender.react(["emoji": "👍", "big": true], chat: Fixtures.channelId, message: 1530, as: principal)
             case "unreact": try await sender.react(["custom_emoji_id": "123"], chat: Fixtures.channelId, message: 1530, remove: true, as: principal)
             case "vote": try await sender.vote(["option_ids": [0, 2]], chat: Fixtures.channelId, message: 1530, as: principal)
@@ -35,15 +34,15 @@ import Testing
         }
     }
 
-    @Test(arguments: ["forward", "edit", "delete", "react", "unreact", "vote", "retract", "pin", "archive", "mute", "start"])
+    // protects: acting on the wrong chat or with a revoked token compromises a real account
+    @Test(arguments: ["forward", "edit", "react", "unreact", "vote", "retract", "pin", "archive", "mute", "start"])
     func requestsAndSafety(_ name: String) async throws {
         let s = try await Setup()
         try await s.run(name)
-        let types = ["forward": "forwardMessages", "edit": "editMessageText", "delete": "deleteMessages", "react": "addMessageReaction", "unreact": "removeMessageReaction", "vote": "setPollAnswer", "retract": "setPollAnswer", "pin": "toggleChatIsPinned", "archive": "addChatToList", "mute": "setChatNotificationSettings", "start": "searchPublicChat"]
+        let types = ["forward": "forwardMessages", "edit": "editMessageText", "react": "addMessageReaction", "unreact": "removeMessageReaction", "vote": "setPollAnswer", "retract": "setPollAnswer", "pin": "toggleChatIsPinned", "archive": "addChatToList", "mute": "setChatNotificationSettings", "start": "searchPublicChat"]
         let request = try #require(await s.core.tdlib.requests(ofType: types[name] ?? "").last?.object)
         if ["edit", "react", "unreact", "vote", "retract"].contains(name) { #expect(request.int64("message_id") == MessageId.toInternal(1530)) }
         if name == "forward" { #expect(request.int64("from_chat_id") == Fixtures.channelId) }
-        if name == "delete" { #expect(request.bool("revoke") == true) }
         if name == "react" { #expect(request.object("reaction_type")?.string("emoji") == "👍"); #expect(request.bool("is_big") == true) }
         if name == "unreact" { #expect(request.object("reaction_type")?.int64("custom_emoji_id") == 123) }
         if name == "retract" { #expect(request.array("option_ids")?.isEmpty == true) }
@@ -54,7 +53,8 @@ import Testing
         #expect(await s.core.tdlib.requests.allSatisfy { !forbidden.contains($0.object.type ?? "") })
     }
 
-    @Test(arguments: ["forward", "edit", "delete", "react", "unreact", "vote", "pin", "archive", "mute", "start"])
+    // protects: acting on the wrong chat or with a revoked token compromises a real account
+    @Test(arguments: ["forward", "edit", "react", "unreact", "vote", "pin", "archive", "mute", "start"])
     func requiresScopeAndFreshGrant(_ name: String) async throws {
         let s = try await Setup()
         let (reader, _) = try await s.core.makeGrant()
@@ -71,16 +71,11 @@ import Testing
         #expect(await s.core.tdlib.requests(ofType: "forwardMessages").isEmpty)
     }
 
-    @Test func ownershipAndDeletionPermissions() async throws {
+    // protects: an edit must never replace another person’s message
+    @Test func editRequiresOwnership() async throws {
         let s = try await Setup()
         await s.core.tdlib.on("getMessage") { _ in var message = Fixtures.sentMessage(chatId: Fixtures.channelId, id: 1530, text: "other").object; message["is_outgoing"] = false; return message }
         #expect(await apiError { try await s.run("edit") }?.code == "invalid_request")
-        #expect(await apiError { try await s.run("delete") }?.code == "invalid_request")
-        await ActionFixtures.install(s.core.tdlib)
-        await s.core.tdlib.on("getMessage") { _ in Fixtures.sentMessage(chatId: Fixtures.channelId, id: 1530, text: "own").object }
-        await s.core.tdlib.on("getMessageProperties") { _ in ["@type": "messageProperties", "can_be_deleted_for_all_users": false] }
-        #expect(await apiError { try await s.run("delete") }?.code == "invalid_request")
-        #expect(await s.core.tdlib.requests(ofType: "deleteMessages").isEmpty)
     }
 
     @Test func mediaEditUsesCaption() async throws {
@@ -206,10 +201,11 @@ import Testing
         #expect(await s.core.tdlib.requests(ofType: "sendMessage").count == 1)
     }
 
+    // protects: a disconnected account must never submit an action
     @Test func allActionsRequireLiveSession() async throws {
         let s = try await ActionTests.Setup()
         await s.telegram.set(state: .waitPhoneNumber)
-        for name in ["forward", "edit", "delete", "react", "vote", "pin", "archive", "mute", "start"] {
+        for name in ["forward", "edit", "react", "vote", "pin", "archive", "mute", "start"] {
             #expect(await apiError { try await s.run(name) }?.code == "not_logged_in")
         }
         await s.telegram.set(state: .ready)
@@ -217,10 +213,11 @@ import Testing
         #expect(await apiError { try await s.run("react") }?.code == "telegram_unavailable")
     }
 
+    // protects: replayed Telegram updates cannot duplicate events
     @Test func updatesProduceOneEventPerChangeAndNoSyntheticEvents() async throws {
         let s = try await ActionTests.Setup()
         let before = try await s.core.eventLog.headSeq()
-        for name in ["edit", "delete", "react", "vote"] { try await s.run(name) }
+        for name in ["edit", "react", "vote"] { try await s.run(name) }
         #expect(try await s.core.eventLog.headSeq() == before)
         var edited = Fixtures.sentMessage(chatId: Fixtures.channelId, id: 1530, text: "edited").object
         edited["edit_date"] = 1790000000

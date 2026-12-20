@@ -431,7 +431,8 @@ or
 | Field | Rules |
 |---|---|
 | `chat_ids` or `folder_id` | Exactly one of the two. Every chat must be monitored (`400 chat_not_monitored`); the folder must be monitored (`400 folder_not_monitored`). The menu bar app starts monitoring a requested chat before it approves, so the user makes one decision. |
-| `scopes` | Optional. Defaults to the requested scopes and must be a subset of them (`400 scope_not_requested`). |
+| `scopes` | Required for requests containing [deletion permissions](grants.md#deletion-permissions), otherwise defaults to the requested scopes. Must be a subset of them (`400 scope_not_requested`). |
+| `confirm_deletion_scopes` | Must be `true` when approving any deletion scope. Older clients that echo unknown scopes cannot grant them accidentally. |
 
 The response is `200` with the grant object. It contains no token: the token goes only to
 the app, through polling. A request that is no longer pending answers `409 already_resolved`.
@@ -695,7 +696,7 @@ chats in its current `effective_chat_ids`, and only the event types its scopes a
 
 | Event types | Scope needed |
 |---|---|
-| `message.new`, `message.edited`, `message.deleted` | `messages:read` |
+| `message.new`, `message.edited`, `message.deleted`, `history.cleared` | `messages:read` |
 | `group.changed` | `groups:read` |
 | `chat.updated`, `monitoring.started`, `monitoring.stopped` | `chats:read` (a `chat.updated` with `changes: ["user"]`, and the `user` object inside any `chat.updated`, also need `contacts:read`) |
 
@@ -1029,11 +1030,11 @@ and `leaveGroup`. Creation uses its own route. `POST /v1/chats` keeps its existi
 ## Message and chat actions
 
 Besides sending, an app can do most of what a person does with their own messages in the
-Telegram app: forward messages, edit and delete what it sent, react, vote in polls, and
+Telegram app: forward messages, edit what it sent, [delete with confirmation](#delete), react, vote in polls, and
 (with a second scope) pin, archive and mute chats or start a new one. Everything here acts
 **as the user**, on their real account, and the people in the chat see it as theirs.
 
-Every action goes through the same checks as [sending](#sending-messages), in this order:
+Except for the [deletion protocol](#delete), every action goes through the same checks as [sending](#sending-messages), in this order:
 the scope (`403 insufficient_scope`); that the grant has not been revoked
 (`401 token_revoked`); that each chat involved is in the grant's `effective_chat_ids` and
 monitored, or for the admin token monitored (`403 chat_not_granted`); the request body
@@ -1053,7 +1054,7 @@ chat, shows "typing…" or makes the account appear online. Reacting and voting 
 | Send text or a file | `POST /v1/chats/{chat_id}/messages` | `messages:send` | `201 {"message": …}` |
 | Forward | `POST /v1/chats/{chat_id}/forward` | `messages:send`, for both chats | `201 {"messages": […]}` |
 | Edit | `PATCH /v1/chats/{chat_id}/messages/{message_id}` | `messages:send` | `200 {"message": …}` |
-| Delete | `DELETE /v1/chats/{chat_id}/messages` | `messages:send` | `204` |
+| [Deletion](#delete) | `POST /v1/accounts/{account_id}/chats/{chat_id}/deletion/{operation}` | [Separate permissions](grants.md#deletion-permissions) | `200` |
 | Add a reaction | `PUT /v1/chats/{chat_id}/messages/{message_id}/reactions` | `messages:send` | `204` |
 | Remove a reaction | `DELETE /v1/chats/{chat_id}/messages/{message_id}/reactions` | `messages:send` | `204` |
 | Vote in a poll | `POST /v1/chats/{chat_id}/messages/{message_id}/poll` | `messages:send` | `204` |
@@ -1063,9 +1064,8 @@ chat, shows "typing…" or makes the account appear online. Reacting and voting 
 Messages and chats come back in the [message object](events.md#message-object) and
 [chat object](#the-chat-object) formats. Ids are strings, as everywhere in the API.
 
-**Results reach the event stream the normal way, once each.** A response never adds an event
-of its own. The change arrives from Telegram and becomes the ordinary event: a forwarded
-message is a `message.new`, an edit `message.edited`, a deletion `message.deleted`, a reaction
+**Event delivery.** Confirmed deletions use the [reconciliation rules below](#delete). Other changes arrive as Telegram updates. A forwarded
+message is a `message.new`, an edit `message.edited`, a reaction
 `message.reactions`, a vote `poll.updated`, and a pin, archive or mute `chat.position` or
 `chat.updated` ([events.md](events.md)). Telegram may send the same change twice; the gateway
 records it once.
@@ -1097,16 +1097,107 @@ with `400 invalid_request`, `details.field: "message_id"`, also for the admin to
 
 ### Delete
 
+**Migration** — The former `DELETE /v1/chats/{chat_id}/messages` and its account-scoped
+alias are retired. A send grant and `for_everyone` alone cannot confirm a deletion.
+Use the account-specific version 1 contract below. For an old gateway (404, 405 or
+a missing or unknown version), disable these controls. Never fall back to the old route.
+
+Each operation is a POST under `/v1/accounts/{account_id}/chats/{chat_id}/deletion/`.
+Both path identifiers are required. Each request uses the same bearer token, effective
+chat check and action rate limit as sending. The admin token also requires monitoring.
+App tokens need [explicit deletion grants](grants.md#deletion-permissions).
+
+| Operation | Path suffix | Purpose |
+| --- | --- | --- |
+| getDeletionOptions | `options` | Check one proposed action with `history:read` and obtain a one-use confirmation if allowed |
+| clearHistory | `clearHistory` | Erase history and keep the chat, with `history:clear` |
+| deleteChat | `deleteChat` | Erase history and remove the private conversation from the list, with `chats:delete` |
+| deleteMessages | `deleteMessages` | Delete just the named IDs, with `messages:delete_incoming` or `messages:delete_outgoing` for each direction present, plus `messages:delete_multiple` for several |
+
+**Preview** — POST one of these example bodies to `options`. Both `operation` and
+`scope` are mandatory. Use `message_ids` only for deleteMessages, with 1–100 unique
+positive public ID strings. An unknown or conflicting field fails the request.
+
 ```json
-{ "message_ids": ["1530", "1531"], "for_everyone": true }
+{"operation":"clearHistory","scope":"self"}
+```
+```json
+{"operation":"deleteChat","scope":"both"}
+```
+```json
+{"operation":"deleteMessages","scope":"self","message_ids":["11","13"]}
 ```
 
-Deletes 1 to 100 of the account's own messages. `for_everyone` is required: `true` deletes
-them for everyone in the chat, `false` only from the account's own view. Before deleting
-anything the gateway asks Telegram whether each message can be deleted that way (Telegram
-allows deleting for everyone only within limits it sets). If any message is not the
-account's own or cannot be deleted that way, nothing is deleted and the answer is
-`400 invalid_request`.
+`self` affects the signed-in account across Telegram devices. `both` additionally needs
+`deletion:both` and an eligible one-to-one private chat with another user. These are
+Telegram operations, separate from hiding a row in an app. A basic group may allow
+self-only history clearing or selected deletion. Supergroups can allow self-only
+clearing. TDLib always revokes selected supergroup and channel messages for everyone,
+so the gateway rejects that selection. No request removes a group, leaves it, changes
+membership, blocks a user or alters monitoring.
+
+A synthetic `200` preview for chat `123456789` follows. `history_rights` and per-message
+`rights` report Telegram flags. Use **allowed** to enable the exact proposed operation.
+It combines those rights with gateway safeguards and the current grant. A denied preview
+lists any `missing_scopes`, reports `allowed: false` and omits confirmation and expiry.
+There is no partial submission when any selected message is ineligible.
+
+```json
+{
+  "version":1,"account_id":"default","chat_id":"123456789","chat_type":"private",
+  "operation":"deleteMessages","scope":"self","message_ids":["11","13"],
+  "last_message_id":"14","history_rights":{"self":true,"both":true},
+  "messages":[
+    {"id":"11","outgoing":false,"rights":{"self":true,"both":true}},
+    {"id":"13","outgoing":true,"rights":{"self":true,"both":false}}
+  ],
+  "missing_scopes":[],"allowed":true,
+  "confirmation":"req_example","expires_at":"2026-12-19T22:01:00.000Z"
+}
+```
+
+**Confirm** — Verify the chat and latest message match what the person sees. Show the
+account, conversation, selection or whole-history consequence, whether the row goes
+away and whose copies are affected. Only after the person confirms, POST the same body
+plus the returned `confirmation` to the matching operation path. For example, POST to
+`/v1/accounts/default/chats/123456789/deletion/deleteMessages` with
+
+```json
+{"operation":"deleteMessages","scope":"self","message_ids":["11","13"],"confirmation":"req_example"}
+```
+
+The token lasts at most 01:00. It binds the account runtime, Telegram login and user,
+grant, chat, operation, parties, selection, permissions and observed history. The gateway rechecks
+these, including the latest message and intervening message updates, before submitting
+one request to Telegram. It refuses an unknown or pending last message. Telegram offers
+no atomic version condition on whole-history deletion. A message arriving after the
+final check may race the request. Never refresh the confirmation automatically.
+
+For an agent integration, keep the bearer token and `confirmation` inside the trusted
+client. The agent can request a grant-checked preview without approval. Show the
+person the exact preview above for each destructive action. Only the approval handler
+may redeem it. On cancellation, expiry or a changed target, discard the confirmation.
+
+**Result** — Example `200` after Telegram acknowledges the request
+
+```json
+{"version":1,"account_id":"default","chat_id":"123456789","operation":"deleteMessages","scope":"self","message_ids":["11","13"],"last_message_id":"14","acknowledged":true,"outcome":"acknowledged"}
+```
+
+Whole-history results omit `message_ids`. The latest ID is the preview boundary. Apply
+[deletion events](events.md#historycleared) and refresh the chat. TDLib acknowledges
+a batch as a unit and provides no per-device or per-ID receipt. `outcome: "partial"`
+means Telegram acknowledged but local event recording or chat refresh failed. Reload
+history and chat state. Never resubmit to repair caches.
+
+| Failure | Handling |
+| --- | --- |
+| 400 invalid_request, 401 or 403 | Correct the inputs or access. Never widen the grant automatically. |
+| 403 deletion_grant_mismatch | The deletion grant lacks a matching Telegram user ID. Request new approval for the current login. |
+| 409 stale_confirmation | A token expired, was consumed, was lost on restart or eviction, conflicts with another operation, or no longer matches the chat or account. Refresh and ask the person again. |
+| 501 deletion_unsupported | The client cannot establish the required rights. Disable the action. |
+| 502 deletion_refused, 429 rate_limited or 503 | Show the refusal or unavailable state. No automatic retry. |
+| 502 deletion_unknown, lost reply or timeout | The outcome may be unknown. Refresh first. Replaying a consumed token cannot execute again. |
 
 ### Reactions
 
@@ -1777,7 +1868,7 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 |---|---|
 | Showing "typing…", joining existing groups or joining or leaving channels, appearing online | Not possible. Marking as read is possible only [on request](#marking-as-read), with `messages:mark_read`. |
 | Sending several files as one album, scheduling messages, sending into a forum topic | Not supported; each file is its own message. |
-| Editing or deleting other people's messages, even as a group admin | Not possible; only the account's own messages. |
+| Editing another person’s message | Only the account’s own messages can be edited. See [Delete](#delete) for received-message permissions. |
 | Reaching the API from another machine | The gateway listens on `127.0.0.1` only. An app on another machine receives events through a [webhook](#webhooks); the WebSocket, history and media endpoints are reachable only from the Mac that runs the gateway. The one exception is a Volgenic server the user linked with `tgw link add`: the gateway dials it and carries its requests ([link.md](link.md)). |
 | Calling the API from a web page | No CORS headers, and the WebSocket needs an `Authorization` header, which browsers cannot set. |
 | Secret chats | They cannot be monitored and never appear. |
@@ -1809,7 +1900,7 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 | app | POST | `/v1/chats/{chat_id}/messages` | `messages:send` | Send text or a file as the user |
 | app | POST | `/v1/chats/{chat_id}/forward` | `messages:send` | Forward messages |
 | app | PATCH | `/v1/chats/{chat_id}/messages/{message_id}` | `messages:send` | Edit the account's own message |
-| app | DELETE | `/v1/chats/{chat_id}/messages` | `messages:send` | Delete the account's own messages |
+| app | POST | `/v1/accounts/{account_id}/chats/{chat_id}/deletion/{operation}` | [Deletion permissions](grants.md#deletion-permissions) | [Preview and confirm deletion](#delete) |
 | app | PUT, DELETE | `/v1/chats/{chat_id}/messages/{message_id}/reactions` | `messages:send` | Add or remove the account's reaction |
 | app | POST | `/v1/chats/{chat_id}/messages/{message_id}/poll` | `messages:send` | Vote in a poll, or take the vote back |
 | app | PATCH | `/v1/chats/{chat_id}` | `chats:manage` | Pin, archive or mute a chat |

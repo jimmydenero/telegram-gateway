@@ -66,7 +66,8 @@ Timestamps are RFC 3339 in UTC ([api.md](api.md#timestamps)). Ids are strings
 |---|---|---|---|
 | `message.new` | `message` | A message arrives in a monitored chat, including messages the user sends themselves (`is_outgoing: true`), and for each message the gateway finds when catching up after being offline. | `messages:read` |
 | `message.edited` | `message` | A message's text, caption or media is edited. The full message is sent, not a difference. | `messages:read` |
-| `message.deleted` | `message_ids` | Messages are deleted for everyone. | `messages:read` |
+| `message.deleted` | `message_ids` | Messages removed from this account. | `messages:read` |
+| `history.cleared` | `through_message_id`, `removed_from_list` | Confirmed history deletion. | `messages:read` |
 | `group.changed` | `chat` | Refresh membership and available controls. | `groups:read` |
 | `chat.updated` | `chat` (full), `changes` | The chat's title, username, photo, member count or mute state changes, or a private chat's other person comes online, goes offline or changes their bio. | `chats:read`; the `user` part needs `contacts:read` |
 | `chat.read` | `unread_count`, `unread_mention_count`, `last_read_inbox_message_id`, `last_read_outbox_message_id`, `is_marked_as_unread` | Read state changes, at most once per chat per second. | `chats:read` |
@@ -206,9 +207,11 @@ The payload is the same as for `message.new`, with `edit_date` set; `occurred_at
 ### `message.deleted`
 
 Telegram reports deletions in batches and without content, so the payload is a list of ids.
-Only deletions for everyone are emitted: a message removed from the user's own view alone, or
-dropped from TDLib's local cache, produces nothing (in TDLib's terms, the event requires
-`is_permanent` and not `from_cache`). The ids may refer to messages your app never received.
+A permanent Telegram removal or an acknowledged selected deletion invalidates those IDs
+for this account. The gateway omits temporary IDs for unsent messages, even in a batch
+that also removes delivered messages. A cache eviction alone produces nothing. The event makes no claim
+about another person’s device. Apply it idempotently, even for IDs never received.
+
 
 ```json
 {
@@ -221,6 +224,15 @@ dropped from TDLib's local cache, produces nothing (in TDLib's terms, the event 
   "message_ids": ["1520", "1521"]
 }
 ```
+
+### `history.cleared`
+
+After an acknowledged gateway clear or private conversation deletion, the event
+carries the chat summary, `through_message_id` (a public ID string) and
+`removed_from_list` (true for deleteChat). Invalidate history through the given ID.
+Keep any newer messages, and refresh chat position and unread counters. Independent
+`message.deleted` events may overlap this range. The append-only event log, existing
+media retention policy, grants and monitor subscriptions remain in place.
 
 ### `chat.updated`
 
@@ -574,13 +586,26 @@ stored data rather than from stored JSON.
 
 ## Events from the gateway's own actions
 
-When an app or the owner acts through the gateway ([api.md](api.md#message-and-chat-actions)),
-no new kind of event appears and the action's response adds nothing to the log. The change
-comes back from Telegram like a change made on the user's phone, and becomes the ordinary
-event, once: `message.new` for a sent or forwarded message (after Telegram confirms it),
-`message.edited`, `message.deleted`, `message.reactions`, `poll.updated`, and
-`chat.position` or `chat.updated` for pinning, archiving and muting. Telegram sometimes
-reports a deletion twice; the gateway records it once.
+Most [gateway actions](api.md#message-and-chat-actions) appear in the log when Telegram
+reports the change, just as they would for an action on the user's phone. Sends and
+forwards produce `message.new` after confirmation. Edits, reactions and votes produce
+`message.edited`, `message.reactions` and `poll.updated`. Pinning, archiving and muting
+produce `chat.position` or `chat.updated`.
+
+Deletion can also enter the log directly after Telegram acknowledges a request.
+For selected messages, apply [`message.deleted`](#messagedeleted) to the listed IDs.
+For a clear or private conversation removal, apply [`history.cleared`](#historycleared)
+through `through_message_id`, preserve newer messages and refresh chat position and
+unread counters. Permanent Telegram updates may arrive before or after acknowledgement
+and overlap a clear. Applying the same removal again must be safe. If the gateway
+reports a partial result, reload history and chat state without repeating the deletion.
+The gateway orders live message publication with removal events for each chat. A
+delayed update for a removed message is suppressed, and unaffected messages can
+still be delivered. Removal deduplication starts fresh for a new Telegram login.
+If a live chat update arrives while the gateway refreshes unread counts and list
+position after deletion, the gateway discards the stale response and fetches the
+chat once more. If the second response is also stale, the gateway preserves the
+live updates and reports a partial result. The deletion itself runs only once.
 
 The [entities](#entities) in this document are also what an app sends to format text, with
 the same UTF-16 offsets. `pre` may carry a `language`, as a string or `null`.

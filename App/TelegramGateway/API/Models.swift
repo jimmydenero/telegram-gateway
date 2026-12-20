@@ -488,7 +488,10 @@ struct ApproveRequest: Encodable, Sendable {
     var folderId: String?
     var scopes: [String]?
 
+    var confirmDeletionScopes: Bool?
+
     init(selection: GrantChatSelection, scopes: [String]?) {
+        if scopes?.contains(where: Permission.deletion.contains) == true { confirmDeletionScopes = true }
         switch selection {
         case .chats(let ids): chatIds = ids
         case .folder(let id): folderId = id
@@ -597,7 +600,7 @@ struct DeliveryList: Decodable, Sendable {
 
 /// The scopes in docs/grants.md, with the one-line meaning shown when approving.
 enum Scope {
-    static let all = ["messages:read", "history:read", "media:read", "chats:read", "contacts:read", "groups:read", "messages:send", "messages:mark_read", "chats:manage", "groups:manage", "groups:leave"]
+    static let all = Permission.order
 
     static func explanation(_ scope: String) -> String {
         switch scope {
@@ -606,13 +609,13 @@ enum Scope {
         case "media:read": "Download photos, videos and files"
         case "chats:read": "List the granted chats and learn when coverage changes"
         case "contacts:read": "See the phone number, online status, bio and shared groups of the other person in private chats"
-        case "messages:send": "Send messages and files, forward, edit and delete what you sent, react and vote as you"
+        case "messages:send": "Send messages and files, forward, edit what you sent, react and vote as you"
         case "messages:mark_read": "Mark messages read as you: senders see read receipts"
         case "groups:read": "Group details, visible members and their rights"
         case "groups:manage": "Change the title and photo, invite and remove members, create invite links and change admins as you"
         case "groups:leave": "Leave these groups as you, without deleting them"
         case "chats:manage": "Pin, archive and mute the granted chats, and find chats by username or phone number"
-        default: "Unknown scope"
+        default: Permission.deletion.contains(scope) ? Permission.meaning(scope) : "Unknown scope"
         }
     }
 }

@@ -42,7 +42,7 @@ The gateway puts the login in one place:
   must handle duplicate deliveries.
 - **Read-only unless you allow acting.** The gateway sends, forwards, edits, deletes,
   reacts, votes, or pins, archives or mutes a chat only when the owner does (`tgw`) or an
-  app holds the permission for that chat (`messages:send`, `chats:manage`). It marks
+  app holds the permission for that chat (`messages:send`, `chats:manage` or [separate deletion permissions](docs/grants.md#deletion-permissions)). It marks
   messages as read only when a person read them: the owner with `tgw read`, or an app holding
   `messages:mark_read` when its user opens the chat. It never sets the account online.
 
@@ -57,11 +57,11 @@ community analytics. The gateway delivers messages; consuming applications perfo
 
 An app holding `messages:send` can, in the chats granted to it, send formatted text and
 files (photos, videos, round video notes, documents, voice notes, audio, animations, stickers), forward
-messages, edit and delete the account's own messages, react, and vote in polls. One holding
+messages, edit the account's own messages, react, and vote in polls. One holding
 `chats:manage` can pin, archive and mute those chats, and look up a chat by username or
 phone number. One holding `messages:mark_read` can mark a chat read when its user opens it,
 so the senders see read receipts, as in the Telegram app. The owner can do the same with `tgw`, which asks before acting unless given
-`--yes`. See [docs/api.md](docs/api.md#message-and-chat-actions). The actions are new and
+`--yes`. [Deletion](docs/api.md#delete) uses an explicit preview and confirmation instead. See [docs/api.md](docs/api.md#message-and-chat-actions). The actions are new and
 have not yet been tried against a live Telegram account.
 
 A send can be a native Telegram reply: `POST /v1/chats/{chat_id}/messages` with

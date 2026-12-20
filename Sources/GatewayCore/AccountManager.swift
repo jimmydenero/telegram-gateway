@@ -16,6 +16,7 @@ public struct AccountRuntime: Sendable {
     public let translator: Translator
     public let mediaCache: MediaCache
     public let sender: MessageSender
+    public let deletion: DeletionService
     public let reader: MessageReader
     public let dispatcher: WebhookDispatcher?
     public let telegram: any TelegramControl
@@ -49,6 +50,7 @@ public struct AccountRuntime: Sendable {
         self.translator = translator
         self.mediaCache = mediaCache
         self.sender = sender
+        self.deletion = DeletionService(account: id, sender: sender, monitor: monitor)
         self.reader = reader
         self.dispatcher = dispatcher
         self.telegram = telegram
@@ -751,7 +753,7 @@ public actor AccountManager: TelegramReloading, LinkAccountsProviding {
 
         let translator = Translator(tdlib: host)
         let eventLog = EventLog(store: store, clock: clock)
-        let grants = Grants(store: store, adminToken: adminToken ?? "", clock: clock, accountId: accountId)
+        let grants = Grants(store: store, adminToken: adminToken ?? "", clock: clock, accountId: accountId, tdlib: host)
         let accessRequests = AccessRequests(store: store, grants: grants, clock: clock, accountId: accountId)
         var monitorLogger = Logger(label: "monitor")
         monitorLogger[metadataKey: "account"] = .string(accountId)

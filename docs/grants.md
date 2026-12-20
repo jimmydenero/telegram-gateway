@@ -69,7 +69,8 @@ event log or delivered.](images/grants.png)
 | Download photos and files from messages in granted chats, if it holds `media:read`. | Download a file that belongs to a chat outside its grant, even with the file's id. |
 | Learn the titles, usernames and member counts of its granted chats, if it holds `chats:read`. | List the user's chats, or find out whether a chat it was not granted exists. |
 | Ask for access again, or for more. | Approve itself, widen its own grant, or see other apps' grants. |
-| Send messages and files as the user, forward messages, edit and delete the user's own messages, react and vote in polls, in chats that are both granted to it and monitored, if it holds `messages:send`. | Do any of that in another chat, or edit or delete someone else's message. |
+| Send messages and files as the user, forward messages, edit the user's own messages, react and vote in polls, in chats that are both granted to it and monitored, if it holds `messages:send`. | Do any of that in another chat, or edit someone else’s message. |
+| [Delete with confirmation](api.md#delete) and the separately approved permissions. | Use sending or chat management permission to delete. |
 | Pin, archive and mute its granted chats, and look up a chat by username or phone number, if it holds `chats:manage`. | Add a chat to its grant by looking it up: a chat found that way must already be granted. |
 | Mark its granted chats read as the user when a person using it read them, if it holds `messages:mark_read`. The senders then see read receipts. | Mark any other chat read. |
 | | Make the account appear online, show "typing…", join existing groups or join or leave channels, or act on the account in any other way. |
@@ -94,12 +95,12 @@ data; the chat set determines from which chats. Both apply to every request.
 
 | Scope | Shown to the user as | Allows | Endpoints and events |
 |---|---|---|---|
-| `messages:read` | New messages | Receiving messages as they arrive, and reading the stored backlog. | `message.new`, `message.edited`, `message.deleted`, `message.reactions` and `poll.updated` events, from `GET /v1/events`, the WebSocket and webhooks. |
+| `messages:read` | New messages | Receiving messages as they arrive, and reading the stored backlog. | `message.new`, `message.edited`, `message.deleted`, `history.cleared`, `message.reactions` and `poll.updated` events, from `GET /v1/events`, the WebSocket and webhooks. |
 | `history:read` | Past messages | Reading and searching a chat's timeline from Telegram, back before the gateway monitored it. | `GET /v1/chats/{chat_id}/messages`, `GET /v1/messages/search` |
 | `media:read` | Photos and files | Downloading the files attached to messages, and chat photos. Without it, messages still describe their media (kind, size, file name); only the bytes are withheld. | `GET /v1/media/{media_id}` |
 | `contacts:read` | Contact details | The other person of a private chat granted to the app: their phone number, whether they are online or when they were last seen, their bio and how many groups you share. Without it the app sees the chat as before, with none of that, and gets no event when someone goes online or offline. Granted only if the app asked for it. | `user` on `GET /v1/chats`, `GET /v1/chats/{chat_id}` and in `chat.updated` events, and the `chat.updated` events whose only change is `user`. |
 | `chats:read` | Chat names and details | Listing granted chats with title, username, member count, read state, position and mute state, and learning when coverage changes. | `GET /v1/chats`, and the `chat.updated`, `chat.read`, `chat.position`, `monitoring.started` and `monitoring.stopped` events. |
-| `messages:send` | Send and react | Acting on messages **as the user** in the granted chats: sending text and files, optionally formatted or as a reply; forwarding (both chats must be granted); editing and deleting the user's own messages; reacting; voting in polls. Everyone in the chat sees these as the user's. | `POST /v1/chats/{chat_id}/messages` and the [message actions](api.md#message-and-chat-actions) |
+| `messages:send` | Send and react | Acting on messages **as the user** in the granted chats: sending text and files, optionally formatted or as a reply; forwarding (both chats must be granted); editing the user's own messages; reacting; voting in polls. Everyone in the chat sees these as the user's. | `POST /v1/chats/{chat_id}/messages` and the [message actions](api.md#message-and-chat-actions) |
 | `messages:mark_read` | Mark as read | Marking the granted chats read **as the user**, up to a message or the newest, and optionally clearing unread mentions. The people who wrote the messages see read receipts, and the unread badges clear on the user's other devices. Granted only if the app asked for it. | `POST /v1/chats/{chat_id}/read` |
 | `groups:read` | Group members and rights | Visible members and group rights | [Group details](groups.md) and `group.changed` |
 | `groups:manage` | Manage groups | Edit title or photo, invite, remove, promote and demote | [Group administration](groups.md) |
@@ -107,7 +108,7 @@ data; the chat set determines from which chats. Both apply to every request.
 | `chats:manage` | Manage chats | Pinning, archiving and muting the granted chats, which changes how they appear in the user's own Telegram apps, and looking up a chat by username or phone number. | `PATCH /v1/chats/{chat_id}`, `POST /v1/chats` |
 
 Until this version `messages:send` allowed sending plain text only. A grant approved then
-keeps the scope and so can now also forward, edit, delete, react and vote; the user who does
+keeps the scope and so can now also forward, edit, react and vote; the user who does
 not want that revokes the grant, and the app asks again. `chats:manage`, `messages:mark_read` and `contacts:read` are
 new, so no existing grant holds them: an app that held `chats:read` sees no change until a person approves it for `contacts:read`.
 
@@ -202,19 +203,17 @@ Can read
   [x] Chat names and details   Titles, usernames and member counts
 
 Can act as you
-  [x] Send and react           Sends messages and files as you, forwards, edits and
-                               deletes what you sent, reacts and votes; people see it as you
+  [x] Send and react           Sends messages and files as you, forwards, edits
+                               what you sent, reacts and votes
   [x] Mark as read             Mark messages read as you: senders see read receipts
 
 2 chats · 4 permissions                          [ Cancel ]   [ Approve ]
 ```
 
-**Can act as you** appears only when the app asked for `messages:send`, `messages:mark_read`
-or `chats:manage` ("Manage chats: pins, archives and mutes these chats, and finds chats by
-username or phone number"). Each is ticked like the other permissions the app asked for, and kept apart from
-them so that it is never mistaken for one more kind of reading. Unticking one gives the app
-everything else it asked for, without it. This wording is in the menu bar app's source but
-the app has not been built or run with it.
+**Can act as you** lists requested actions. Group management, leaving groups and all
+[deletion permissions](#deletion-permissions) start unchecked, even in a request that
+also asks for read access. Other requested permissions start checked. Selecting a group
+permission never selects a deletion permission, or vice versa.
 
 The user can untick scopes, untick chats, add other monitored chats, or switch the grant to a
 folder. Scopes can only be removed, never added beyond what the app asked for. What the user
@@ -344,7 +343,7 @@ Two things the gateway does not guarantee, because it cannot:
 
 | Not supported | Instead |
 |---|---|
-| Any action on the account beyond [message and chat actions](api.md#message-and-chat-actions) and [groups](groups.md) | Not possible. In particular, nothing joins a group or channel, edits or deletes another person's message, or marks a chat read on its own initiative. |
+| Any action on the account beyond [message and chat actions](api.md#message-and-chat-actions) and [groups](groups.md) | Not possible. In particular, nothing joins a group or channel, edits another person's message, or marks a chat read on its own initiative. |
 | Changing a grant's scopes or chat list after approval | The user revokes, and the app requests access again. A folder grant follows its folder without this. |
 | Restoring a revoked grant | The app requests access again and receives a new token. |
 | Token expiry or rotation | Tokens are valid until the grant is revoked. |
@@ -353,6 +352,30 @@ Two things the gateway does not guarantee, because it cannot:
 | Monitoring secret chats | End-to-end encrypted chats are never monitored, so they can never be granted. |
 
 The limits of the API as a whole are listed in [api.md](api.md#not-supported).
+
+## Deletion permissions
+
+Deletion options require `history:read` for a granted and monitored chat. The following
+additional permissions are independent. Each applies only to that grant's effective chats.
+
+| Scope | What the person authorizes |
+| --- | --- |
+| `history:clear` | Clear Telegram history while keeping the chat |
+| `chats:delete` | Delete a private conversation including its history and remove it from the chat list |
+| `messages:delete_outgoing` | Delete selected messages sent by this account |
+| `messages:delete_incoming` | Delete selected messages received by this account |
+| `messages:delete_multiple` | Select several IDs at once, in addition to each applicable direction above |
+| `deletion:both` | Extend an authorized operation to the other side of an eligible private conversation |
+
+Approving any deletion permission requires a signed-in Telegram user. The gateway stores
+that user's numeric ID with the grant. Both preview and execution check the current login
+against that ID. A different user in the same account slot needs a new approval, even
+when the chat ID is identical. A grant with deletion permissions but no recorded user
+also requires a new approval.
+
+No existing grant gains any of these permissions. For a request containing any of them,
+the approval must explicitly list the approved scopes, even when approving a smaller set.
+Use `tgw requests approve` with the approved list after `--scopes`. An omitted list fails closed. The updated CLI and menu bar app also include `confirm_deletion_scopes: true` when the person selects a deletion scope.
 
 ## Groups
 

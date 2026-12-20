@@ -54,7 +54,7 @@ struct RequestsCommand: AsyncParsableCommand {
         @Option(help: "A folder id to grant instead of chats (must be monitored).")
         var folder: String?
 
-        @Option(parsing: .upToNextOption, help: "Scopes to grant (default: the requested ones).")
+        @Option(parsing: .upToNextOption, help: "Scopes to grant. Required if deletion permissions were requested.")
         var scopes: [String] = []
 
         @OptionGroup var account: AccountOptions
@@ -69,6 +69,9 @@ struct RequestsCommand: AsyncParsableCommand {
             var body: JSONObjectValue = [:]
             if let folder { body["folder_id"] = .string(folder) } else { body["chat_ids"] = .array(chats.map { .string($0) }) }
             if !scopes.isEmpty { body["scopes"] = .array(scopes.map { .string($0) }) }
+            if scopes.contains(where: { Scope(rawValue: $0)?.isDeletion == true }) {
+                body["confirm_deletion_scopes"] = true
+            }
             let grant = try Admin.check(try await client.post("\(prefix)/admin/access-requests/\(id)/approve", .object(body)))
             print("approved: grant \(grant["id"]?.stringValue ?? "") for \(grant["app"]?["name"]?.stringValue ?? "")")
             print("scopes    \((grant["scopes"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " "))")

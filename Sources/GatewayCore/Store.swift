@@ -5,7 +5,7 @@ import GRDB
 /// owns the connection; every other component goes through it. WAL journal mode so readers
 /// never block the monitor's writes.
 ///
-/// Tables (see `migrate`): `monitored_sources`, `chats`, `folders`, `events`, `chat_cursors`,
+/// Tables (see `migrator`): `monitored_sources`, `chats`, `folders`, `events`, `chat_cursors`,
 /// `access_requests`, `grants`, `deliveries`, `media`, `media_refs`, `meta`.
 public actor Store {
     private let db: DatabaseQueue
@@ -18,7 +18,7 @@ public actor Store {
         encoder.dateEncodingStrategy = .millisecondsSince1970
         decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
-        try Store.migrate(db)
+        try Store.migrator.migrate(db)
     }
 
     /// Opens (creating if needed) the store at `paths.database`.
@@ -46,7 +46,7 @@ public actor Store {
     // MARK: Schema
 
     /// The migrations. Append, never edit: GRDB runs each one once and records it.
-    static func migrate(_ db: DatabaseQueue) throws {
+    static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.execute(sql: """
@@ -175,7 +175,10 @@ public actor Store {
         migrator.registerMigration("v2-chat-state") { db in
             try db.execute(sql: "ALTER TABLE chats ADD COLUMN state TEXT")
         }
-        try migrator.migrate(db)
+        migrator.registerMigration("v3-deletion-user") { db in
+            try db.execute(sql: "ALTER TABLE grants ADD COLUMN deletion_user_id INTEGER")
+        }
+        return migrator
     }
 
     /// Names of the applied migrations, for tests.
@@ -691,22 +694,22 @@ public actor Store {
             g.name, g.description, scopes, mode, chatIds, folderId, g.tokenHash,
             w?.url, w?.secret, w?.state.rawValue, w?.cursorSeq, Store.seconds(w?.lastDeliveryAt), w?.lastError,
             Store.seconds(w?.pausedAt), Store.seconds(w?.failingSince),
-            g.createdAt.timeIntervalSince1970, Store.seconds(g.lastSeenAt), Store.seconds(g.revokedAt), g.id,
+            g.createdAt.timeIntervalSince1970, Store.seconds(g.lastSeenAt), Store.seconds(g.revokedAt), g.deletionUserId, g.id,
         ]
         try db.write { db in
             if insert {
                 try db.execute(sql: """
                     INSERT INTO grants (name, description, scopes, chat_mode, chat_ids, folder_id, token_hash,
                         webhook_url, webhook_secret, webhook_state, webhook_cursor_seq, webhook_last_delivery_at,
-                        webhook_last_error, webhook_paused_at, webhook_failing_since, created_at, last_seen_at, revoked_at, id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        webhook_last_error, webhook_paused_at, webhook_failing_since, created_at, last_seen_at, revoked_at, deletion_user_id, id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: arguments)
             } else {
                 try db.execute(sql: """
                     UPDATE grants SET name = ?, description = ?, scopes = ?, chat_mode = ?, chat_ids = ?, folder_id = ?,
                         token_hash = ?, webhook_url = ?, webhook_secret = ?, webhook_state = ?, webhook_cursor_seq = ?,
                         webhook_last_delivery_at = ?, webhook_last_error = ?, webhook_paused_at = ?, webhook_failing_since = ?,
-                        created_at = ?, last_seen_at = ?, revoked_at = ?
+                        created_at = ?, last_seen_at = ?, revoked_at = ?, deletion_user_id = ?
                     WHERE id = ?
                     """, arguments: arguments)
             }
@@ -772,7 +775,8 @@ public actor Store {
             webhook: webhook,
             createdAt: Date(timeIntervalSince1970: row["created_at"]),
             lastSeenAt: Store.date(row["last_seen_at"]),
-            revokedAt: Store.date(row["revoked_at"])
+            revokedAt: Store.date(row["revoked_at"]),
+            deletionUserId: row["deletion_user_id"]
         )
     }
 

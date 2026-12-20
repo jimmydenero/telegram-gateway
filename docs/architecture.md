@@ -211,10 +211,10 @@ grant takes effect immediately on HTTP, WebSocket and webhooks.
 - **It acts only when asked.** The account is a real personal account, so the gateway sends
   and acts on messages only on request: from the user with `tgw send` or
   through the Volgenic account they linked, or from an app the user granted `messages:send`,
-  always to a monitored chat. Forwarding, editing and deleting its own messages, reacting,
+  always to a monitored chat. Forwarding and editing its own messages, reacting,
   voting, and pinning, archiving and muting chats work the same way: on request only,
   through `MessageSender`, never on the gateway's own initiative
-  ([api.md](api.md#message-and-chat-actions)).
+  ([api.md](api.md#message-and-chat-actions)). [Deletion](api.md#delete) goes through each account’s `DeletionService`, with separate permissions and a one-use confirmation.
 - **It marks messages read only when a person read them, and never appears online.** A
   read happens only on request: from the user with `tgw read` or through the Volgenic
   account they linked, or from an app the user granted `messages:mark_read` whose user
@@ -304,7 +304,7 @@ webhook's secret, so the receiving app can verify that it came from the gateway.
 message from a chat outside the monitored set, and no response, including error messages,
 reveals that such a chat exists.
 
-`MessageSender` is the one actor that acts on the account. Every action, whether from an app,
+`MessageSender` handles sending and related actions. Each of those actions, whether from an app,
 `tgw` or the link, passes the same checks there: the scope (`messages:send`, or
 `chats:manage` for chat settings and starting chats), that the grant is still in force, that
 each chat is granted and monitored, the shared rate limit, and a live session. A file to send

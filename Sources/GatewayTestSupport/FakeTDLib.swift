@@ -126,6 +126,21 @@ public actor FakeTDLib: TDLibRequesting {
                 throw TDLibError(code: 404, message: "Not Found")
             }
             return m
+        case "deleteMessages", "deleteChatHistory":
+            guard let chatId = r.int64("chat_id"), var chat = chats[chatId]?.object else {
+                throw TDLibError(code: 404, message: "Chat not found")
+            }
+            if type == "deleteMessages" {
+                guard let ids = r["message_ids"] as? [Int64] else { throw TDLibError(code: 400, message: "Expected message IDs") }
+                for id in ids { messages.removeValue(forKey: "\(chatId):\(id)") }
+            } else {
+                messages = messages.filter { $0.value.object.int64("chat_id") != chatId }
+                chat["last_message"] = nil
+                chat["unread_count"] = 0
+                if r.bool("remove_from_chat_list") == true { chat["positions"] = [JSONObject]() }
+                chats[chatId] = JSONBox(chat)
+            }
+            return JSONBox(["@type": "ok"])
         case "getChatHistory":
             return JSONBox(history(r))
         case "searchMessages":

@@ -50,7 +50,7 @@ public enum Translated: Sendable, Equatable {
     case messageNew(TranslatedMessage)
     /// A message's content changed; `editDate` is the dedupe key with `updateMessageContent`.
     case messageEdited(TranslatedMessage)
-    /// Messages deleted for everyone. Public message ids.
+    /// Messages removed from this account. Public message ids.
     case messageDeleted(chatId: Int64, messageIds: [Int64])
     /// Something about a chat changed (title, photo, username, member count). The monitor
     /// re-reads the chat if it is monitored.
@@ -118,12 +118,14 @@ public actor Translator {
     /// from `updateNewChat` (or `getChat`) and the chat updates after it. Every chat TDLib
     /// knows, monitored or not; held in memory only.
     private var rawStates: [Int64: RawChatState] = [:]
+    /// A live update can repeat the pre-deletion value while superseding an
+    /// in-flight snapshot. Count it even when it produces no event.
+    private var stateRevisions: [Int64: UInt64] = [:]
     /// `mute_for` of each notification settings scope, for chats that use the default.
     private var scopeMuteFor: [String: Int] = [:]
     /// The last reactions and poll seen per message, so that a view-count change or a repeated
     /// update produces nothing. Bounded; most recent last.
     private var lastReactions = BoundedMemo<MessageKey, [Reaction]>(capacity: 4096)
-    private var deletedMessages = BoundedMemo<MessageKey, Bool>(capacity: 4096)
     private var lastPolls = BoundedMemo<MessageKey, Poll>(capacity: 1024)
 
     private struct MessageKey: Hashable {
@@ -259,6 +261,7 @@ public actor Translator {
 
         case "updateNewChat":
             guard let chat = update.object("chat"), let chatId = chat.int64("id") else { return [] }
+            stateRevisions[chatId, default: 0] &+= 1
             rawStates[chatId] = RawChatState(chat: chat)
             return chatState(chatId)
 
@@ -308,14 +311,8 @@ public actor Translator {
         case "updateDeleteMessages":
             guard update.bool("is_permanent") == true, update.bool("from_cache") != true,
                   let chatId = update.int64("chat_id"), let ids = update.array("message_ids") else { return [] }
-            let publicIds = ids.compactMap(Translator.int64).map(MessageId.toPublic).filter { id in
-                let key = MessageKey(chatId: chatId, messageId: id)
-                guard deletedMessages[key] != true else { return false }
-                deletedMessages[key] = true
-                return true
-            }
-            guard !publicIds.isEmpty else { return [] }
-            return [.messageDeleted(chatId: chatId, messageIds: publicIds)]
+            let removed = translateDeletion(chat: chatId, ids: ids.compactMap(Translator.int64))
+            return removed.isEmpty ? [] : [.messageDeleted(chatId: chatId, messageIds: removed)]
 
         case "updateChatTitle", "updateChatPhoto", "updateChatPermissions", "updateChatMember":
             guard let chatId = update.int64("chat_id") else { return [] }
@@ -408,6 +405,32 @@ public actor Translator {
 
     // MARK: Chat state
 
+    /// Clear translation caches for both provider updates and acknowledgements.
+    /// Only the monitor knows which removals were successfully published.
+    func translateDeletion(chat: Int64, ids: [Int64]) -> [Int64] {
+        var publicIds: [Int64] = []
+        for internalId in ids where internalId > 0 {
+            // A dropped send can share its high bits with an unrelated server message.
+            let id = MessageId.toPublic(internalId)
+            guard MessageId.toInternal(id) == internalId else { continue }
+            publicIds.append(id)
+            let key = MessageKey(chatId: chat, messageId: id)
+            lastReactions[key] = nil
+            lastPolls[key] = nil
+        }
+        return publicIds
+    }
+
+    func stateRevision(_ chat: Int64) -> UInt64 { stateRevisions[chat] ?? 0 }
+
+    /// Compare and replace on the same actor that consumes live chat updates.
+    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox, ifUnchanged revision: UInt64) -> ChatState? {
+        guard stateRevision(chat) == revision else { return nil }
+        chatCache.removeValue(forKey: chat)
+        rawStates[chat] = RawChatState(chat: fresh.object)
+        return state(chat)
+    }
+
     /// The chat's current state, if TDLib has announced the chat.
     public func state(_ chatId: Int64) -> ChatState? {
         rawStates[chatId]?.state(scopeMuteFor: scopeMuteFor)
@@ -424,9 +447,10 @@ public actor Translator {
         guard let chatId = update.int64("chat_id") else { return [] }
         if rawStates[chatId] == nil {
             guard let chat = try? await tdlib.request("getChat", ["chat_id": chatId]).object else { return [] }
-            rawStates[chatId] = RawChatState(chat: chat)
+            if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
         }
         guard var raw = rawStates[chatId] else { return [] }
+        stateRevisions[chatId, default: 0] &+= 1
         let before = raw
         change(&raw)
         guard raw != before else { return [] }

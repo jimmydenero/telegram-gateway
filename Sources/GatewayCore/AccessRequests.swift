@@ -116,6 +116,11 @@ public actor AccessRequests {
     public func approve(_ id: String, _ approval: Approval) async throws -> Grant {
         guard var request = try await get(id) else { throw APIError.notFound }
         guard request.status == .pending else { throw APIError.alreadyResolved(request.status) }
+        // Older approval clients can omit scopes to accept everything. Never let such
+        // a client accidentally authorize a newly introduced destructive capability.
+        guard approval.scopes != nil || !request.scopes.contains(where: \.isDeletion) else {
+            throw APIError.invalidRequest("scopes", "explicitly list the scopes approved for this request")
+        }
         let scopes = approval.scopes ?? request.scopes
         guard !scopes.isEmpty else { throw APIError.invalidRequest("scopes", "must not be empty") }
         for scope in scopes where !request.scopes.contains(scope) {
