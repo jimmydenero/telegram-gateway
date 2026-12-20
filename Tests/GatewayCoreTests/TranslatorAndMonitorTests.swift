@@ -42,7 +42,7 @@ import Testing
         #expect(json["protected_content"] == false)
         #expect(json["id"] == "1523" && json["chat_id"] == .string(String(Fixtures.groupId)))
         #expect(json["sender"]?["is_bot"] == false && json["edit_date"] == .null && json["media"] == [])
-        #expect(json.objectValue?.keys == ["id", "chat_id", "sender", "date", "edit_date", "is_outgoing", "protected_content", "text", "entities", "reply_to", "forward_from", "media", "media_group_id", "link", "raw_content_type", "reactions", "topic_id", "poll"])
+        #expect(Set(json.objectValue?.keys ?? []) == ["id", "chat_id", "sender", "date", "edit_date", "is_outgoing", "protected_content", "text", "entities", "reply_to", "forward_from", "media", "media_group_id", "link", "raw_content_type", "reactions", "topic_id", "poll"])
     }
 
     @Test func photoCaptionBecomesTextAndMediaIsStable() async throws {

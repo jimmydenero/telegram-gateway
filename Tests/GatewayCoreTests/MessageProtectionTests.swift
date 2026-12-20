@@ -1,5 +1,5 @@
 import Foundation
-import GatewayCore
+@testable import GatewayCore
 import GatewayTestSupport
 import TDLibClient
 import Testing
@@ -89,11 +89,65 @@ struct MessageProtectionTests {
         group["has_protected_content"] = true
         await fake.add(chat: JSONBox(group))
         #expect(try await translator.translateMessage(ordinary).message.protectedContent)
-        for flag in [false, true] {
+        group["has_protected_content"] = false
+        await fake.add(chat: JSONBox(group))
+        await translator.clearCaches()
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent == false)
+        for flag in [true, false] {
             let toggle = JSONBox(["@type": "updateChatHasProtectedContent", "chat_id": chat, "has_protected_content": flag])
             _ = try await translator.translate(update: toggle)
             #expect(try await translator.translateMessage(ordinary).message.protectedContent == flag)
             #expect(try await translator.translateMessage(message(7, canSave: nil)).message.protectedContent)
         }
+    }
+
+    @Test func incompleteSnapshotsAndNumericZeroCannotReleaseProtection() async throws {
+        let fake = FakeTDLib()
+        await Fixtures.populate(fake)
+        let translator = Translator(tdlib: fake)
+        let ordinary = message(8, canSave: true)
+        var group = Fixtures.supergroupChat(id: chat, supergroupId: Fixtures.groupSupergroupId, title: "Group", isChannel: false).object
+        group["has_protected_content"] = true
+        await fake.add(chat: JSONBox(group))
+        _ = try await translator.translate(update: Fixtures.updateNewChat(JSONBox(group)))
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent)
+        for value: Any? in [nil, NSNull(), "false", NSNumber(value: 0)] {
+            group["has_protected_content"] = value
+            _ = try await translator.translate(update: Fixtures.updateNewChat(JSONBox(group)))
+            #expect(try await translator.translateMessage(ordinary).message.protectedContent)
+        }
+        let toggle = JSONBox(["@type": "updateChatHasProtectedContent", "chat_id": chat, "has_protected_content": NSNumber(value: 0)])
+        _ = try await translator.translate(update: toggle)
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent)
+        group.removeValue(forKey: "has_protected_content")
+        let known = try await translator.chatInfo(chat)
+        let revision = await translator.stateRevision(chat)
+        let state = await translator.refreshAfterDeletion(chat, JSONBox(group), ifUnchanged: revision)
+        #expect(state != nil)
+        // Restore only the identity so a second getChat cannot mask the deletion snapshot.
+        await translator.seedChatIfMissing(known)
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent)
+        await fake.add(chat: JSONBox(group))
+        await translator.clearCaches()
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent)
+    }
+
+    @Test(arguments: [true, false])
+    func liveToggleWinsOverDelayedChatSnapshot(_ live: Bool) async throws {
+        let fake = FakeTDLib()
+        await Fixtures.populate(fake)
+        let client = InterleavingClient(fake)
+        let translator = Translator(tdlib: client)
+        let ordinary = message(9, canSave: true)
+        var group = Fixtures.supergroupChat(id: chat, supergroupId: Fixtures.groupSupergroupId, title: "Group", isChannel: false).object
+        group["has_protected_content"] = !live
+        await fake.add(chat: JSONBox(group))
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent == !live)
+        await translator.clearCaches()
+        let toggle = JSONBox(["@type": "updateChatHasProtectedContent", "chat_id": chat, "has_protected_content": live])
+        await client.beforeReturning("getChat") {
+            _ = try await translator.translate(update: toggle)
+        }
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent == live)
     }
 }

@@ -54,7 +54,7 @@ public enum Fixtures {
 
     public static func supergroupChat(id: Int64, supergroupId: Int64, title: String, isChannel: Bool, photoUniqueId: String? = nil, lastMessageId: Int64? = nil) -> JSONBox {
         var object: JSONObject = [
-            "@type": "chat", "id": id, "title": title,
+            "@type": "chat", "id": id, "title": title, "has_protected_content": false,
             "type": ["@type": "chatTypeSupergroup", "supergroup_id": supergroupId, "is_channel": isChannel],
         ]
         if let photoUniqueId {
@@ -69,11 +69,11 @@ public enum Fixtures {
     }
 
     public static func privateChat(userId: Int64, title: String) -> JSONBox {
-        JSONBox(["@type": "chat", "id": userId, "title": title, "type": ["@type": "chatTypePrivate", "user_id": userId]])
+        JSONBox(["@type": "chat", "id": userId, "title": title, "has_protected_content": false, "type": ["@type": "chatTypePrivate", "user_id": userId]])
     }
 
     public static func basicGroupChat(id: Int64, basicGroupId: Int64, title: String) -> JSONBox {
-        JSONBox(["@type": "chat", "id": id, "title": title, "type": ["@type": "chatTypeBasicGroup", "basic_group_id": basicGroupId]])
+        JSONBox(["@type": "chat", "id": id, "title": title, "has_protected_content": false, "type": ["@type": "chatTypeBasicGroup", "basic_group_id": basicGroupId]])
     }
 
     public static func secretChat(id: Int64) -> JSONBox {
