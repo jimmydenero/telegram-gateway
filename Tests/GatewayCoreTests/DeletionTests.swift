@@ -386,7 +386,7 @@ import Testing
 
 /// Hold one already computed response until the competing operation finishes.
 /// No sleeps or assumptions about which task the executor runs first.
-private actor InterleavingClient: TDLibRequesting {
+actor InterleavingClient: TDLibRequesting {
     let fake: FakeTDLib
     private var hooks: [String: @Sendable () async throws -> Void] = [:]
 

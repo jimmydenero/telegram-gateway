@@ -19,11 +19,7 @@ struct EventsCommand: AsyncParsableCommand {
         var detail = ""
         switch type {
         case "message.new", "message.edited":
-            let m = event["message"]
-            let sender = m?["sender"]?["display_name"]?.stringValue ?? ""
-            let text = (m?["text"]?.stringValue ?? "").replacingOccurrences(of: "\n", with: " ")
-            let media = (m?["media"]?.arrayValue ?? []).compactMap { $0["kind"]?.stringValue }.joined(separator: ",")
-            detail = "msg=\(m?["id"]?.stringValue ?? "") from=\(sender)\(media.isEmpty ? "" : " [\(media)]") \(text.prefix(120))"
+            detail = Admin.messageSummary(event["message"] ?? .null)
         case "message.deleted":
             detail = "ids=\(Admin.idList(event["message_ids"]))"
         case "chat.updated":

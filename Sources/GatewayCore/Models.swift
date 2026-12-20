@@ -547,6 +547,9 @@ public struct Message: Codable, Sendable, Equatable {
     public var date: Date
     public var editDate: Date?
     public var isOutgoing: Bool
+    /// Older event payloads lack this field. Only a recorded false allows copying.
+    private var storedProtectedContent: Bool?
+    public var protectedContent: Bool { storedProtectedContent ?? true }
     public var text: String
     public var entities: [Entity]
     public var replyTo: ReplyTo?
@@ -564,7 +567,8 @@ public struct Message: Codable, Sendable, Equatable {
     public init(
         id: Int64, chatId: Int64, sender: Sender, date: Date, editDate: Date?, isOutgoing: Bool, text: String,
         entities: [Entity], replyTo: ReplyTo?, forwardFrom: ForwardOrigin?, media: [Media], mediaGroupId: String?,
-        link: String?, rawContentType: String, reactions: [Reaction]? = [], topicId: Int64? = nil, poll: Poll? = nil
+        link: String?, rawContentType: String, reactions: [Reaction]? = [], topicId: Int64? = nil, poll: Poll? = nil,
+        protectedContent: Bool = true
     ) {
         self.id = id
         self.chatId = chatId
@@ -572,6 +576,7 @@ public struct Message: Codable, Sendable, Equatable {
         self.date = date
         self.editDate = editDate
         self.isOutgoing = isOutgoing
+        self.storedProtectedContent = protectedContent
         self.text = text
         self.entities = entities
         self.replyTo = replyTo
@@ -593,6 +598,7 @@ public struct Message: Codable, Sendable, Equatable {
             "date": .date(date),
             "edit_date": .date(editDate),
             "is_outgoing": .bool(isOutgoing),
+            "protected_content": .bool(protectedContent),
             "text": .string(text),
             "entities": .array(entities.map(\.json)),
             "reply_to": replyTo?.json ?? .null,

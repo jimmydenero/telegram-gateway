@@ -205,6 +205,28 @@ import Testing
         #expect(await app.tdlib.requests(ofType: "viewMessages").isEmpty)
     }
 
+    @Test func historyAndStoredEventsReportProtectionAtEachRead() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        let chat = Fixtures.channelId
+        let original = Fixtures.message(chatId: chat, id: 412, sender: Fixtures.chatSender(chat),
+                                        content: Fixtures.textContent("original"), canBeSaved: true)
+        let edited = Fixtures.message(chatId: chat, id: 412, sender: Fixtures.chatSender(chat), editDate: 1_790_000_005,
+                                      content: Fixtures.textContent("edited"), canBeSaved: false)
+        await app.deps.monitor.handle(update: Fixtures.updateNewMessage(original))
+        await app.tdlib.add(message: edited)
+        await app.deps.monitor.handle(update: Fixtures.updateMessageContent(chatId: chat, id: 412, content: Fixtures.textContent("edited")))
+        let (_, token) = try await app.makeGrant(scopes: [.historyRead, .messagesRead])
+        try await app.application.test(.router) { client in
+            let history = try await client.call(.get, "/v1/chats/\(chat)/messages", token: token)
+            #expect(history.json["messages"]?[0]?["protected_content"] == true)
+            let page = try await client.call(.get, "/v1/events?since=0", token: token)
+            let events = try #require(page.json["events"]?.arrayValue)
+            #expect(events.map { $0["type"] } == ["message.new", "message.edited"])
+            #expect(events.map { $0["message"]?["protected_content"] } == [false, true])
+        }
+    }
+
     @Test func searchAndAroundWorkOverOutboundLink() async throws {
         let app = try await App()
         try await app.monitorDefaults()
@@ -242,7 +264,7 @@ import Testing
         ))
         await app.tdlib.add(message: Fixtures.message(
             chatId: Fixtures.channelId, id: 102, sender: Fixtures.chatSender(Fixtures.channelId),
-            date: 1_790_000_300, content: Fixtures.textContent("invoice beta")
+            date: 1_790_000_300, content: Fixtures.textContent("invoice beta"), canBeSaved: true
         ))
         await app.tdlib.add(message: Fixtures.message(
             chatId: Fixtures.privateChatId, id: 103, sender: Fixtures.userSender(Fixtures.adaId),
@@ -294,6 +316,7 @@ import Testing
             #expect(globalOut.status == 0)
             let globalJSON = try JSONValue.parse(globalOut.stdout)
             #expect(globalJSON["messages"]?.arrayValue?.map { $0["id"] } == ["102", "101"])
+            #expect(globalJSON["messages"]?.arrayValue?.map { $0["protected_content"] } == [false, true])
 
             // Per-chat search with negative --chat id, --limit, --cursor, --json
             let chatOut = try Self.runTGW(tgwURL, args: ["search", "invoice", "--chat", String(Fixtures.channelId), "--limit", "1", "--cursor", cursor, "--json"], home: home)

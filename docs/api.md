@@ -847,6 +847,17 @@ Each item is a [message object](events.md#message-object), the same shape as in
 `message.new`. Message ids are not contiguous: deleted messages leave holes. `next_before`
 is the id of the oldest message returned; pass it as `before` to continue backwards.
 
+History, search, and new and edited message events include `protected_content`.
+Only an explicit `false` means Telegram allowed saving when the gateway read the
+message. Treat `true`, a missing field from an older gateway, or any other value as
+protected. Keep clipboard and external copies disabled in those cases. Telegram
+checks native forwarding separately, including when asked to forward as a copy.
+Never work around a refusal by sending the content again.
+
+`tgw search`, `tgw events page` and `tgw events tail` show `protected_content=true`
+or `protected_content=false` in message summaries. With `--json` they return the
+API response or stream frame, including the same boolean on each message.
+
 `has_more` is `true` whenever a full page came back. The last full page before the beginning
 of the chat is therefore followed by one empty page with `has_more: false`.
 
@@ -911,6 +922,7 @@ Response `200`, newest first:
       "chat_title": "Acme Product Updates",
       "sender": { "type": "chat", "id": "-1001234567890", "display_name": "Acme Product Updates", "username": "acmeupdates" },
       "date": "2026-09-29T14:03:07Z",
+      "protected_content": true,
       "text": "Invoice #42 attached",
       "media": [ … ]
     }
@@ -975,6 +987,7 @@ its final id, in the [message object](events.md#message-object) format:
     "date": "2026-09-29T14:05:12Z",
     "edit_date": null,
     "is_outgoing": true,
+    "protected_content": false,
     "text": "Thanks, this is fixed in 2.4.1.",
     "entities": [],
     "reply_to": { "chat_id": "-1001987654321", "message_id": "1522", "quote": null },

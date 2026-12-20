@@ -118,6 +118,11 @@ public actor Translator {
     /// from `updateNewChat` (or `getChat`) and the chat updates after it. Every chat TDLib
     /// knows, monitored or not; held in memory only.
     private var rawStates: [Int64: RawChatState] = [:]
+    /// Track protection separately so read and position updates cannot invalidate a refresh.
+    private var chatProtection: [Int64: (revision: UInt64, isProtected: Bool)] = [:]
+    private var protectionRevision: UInt64 = 0
+    /// The revision at the last reconnect. Earlier requests cannot repopulate the cache.
+    private var cacheGeneration: UInt64 = 0
     /// A live update can repeat the pre-deletion value while superseding an
     /// in-flight snapshot. Count it even when it produces no event.
     private var stateRevisions: [Int64: UInt64] = [:]
@@ -263,7 +268,14 @@ public actor Translator {
             guard let chat = update.object("chat"), let chatId = chat.int64("id") else { return [] }
             stateRevisions[chatId, default: 0] &+= 1
             rawStates[chatId] = RawChatState(chat: chat)
+            recordProtection(chatId, from: chat)
             return chatState(chatId)
+
+        case "updateChatHasProtectedContent":
+            guard let chatId = update.int64("chat_id") else { return [] }
+            stateRevisions[chatId, default: 0] &+= 1
+            recordProtection(chatId, from: update)
+            return []
 
         case "updateChatReadInbox":
             return try await changeState(update) { raw in
@@ -421,14 +433,47 @@ public actor Translator {
         return publicIds
     }
 
-    func stateRevision(_ chat: Int64) -> UInt64 { stateRevisions[chat] ?? 0 }
+    struct DeletionRefresh: Sendable {
+        let state: UInt64
+        let protection: UInt64
+    }
+
+    /// Reserve the snapshot's place before the monitor issues getChat.
+    func beginDeletionRefresh(_ chat: Int64) -> DeletionRefresh {
+        DeletionRefresh(state: stateRevisions[chat] ?? 0, protection: nextProtectionRevision())
+    }
 
     /// Compare and replace on the same actor that consumes live chat updates.
-    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox, ifUnchanged revision: UInt64) -> ChatState? {
-        guard stateRevision(chat) == revision else { return nil }
+    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox, ifUnchanged revision: DeletionRefresh) -> ChatState? {
+        guard revision.protection > cacheGeneration, (stateRevisions[chat] ?? 0) == revision.state else { return nil }
         chatCache.removeValue(forKey: chat)
         rawStates[chat] = RawChatState(chat: fresh.object)
+        recordProtection(chat, from: fresh.object, snapshot: revision.protection)
         return state(chat)
+    }
+
+    private func nextProtectionRevision() -> UInt64 {
+        protectionRevision &+= 1
+        return protectionRevision
+    }
+
+    private func recordProtection(_ chatId: Int64, from object: JSONObject, snapshot: UInt64? = nil) {
+        let revision = snapshot ?? nextProtectionRevision()
+        guard revision > (chatProtection[chatId]?.revision ?? 0) else { return }
+        // Numeric zero can bridge to Bool in Foundation. Only JSON false lifts protection.
+        let flag = object["has_protected_content"].flatMap { try? JSONValue.convert($0) }
+        chatProtection[chatId] = (revision, flag != .bool(false))
+    }
+
+    /// Order snapshots by request start so a late response cannot undo a newer
+    /// snapshot or a live toggle, even when the toggle repeats the previous value.
+    private func loadChatState(_ chatId: Int64) async throws -> JSONObject {
+        let revision = nextProtectionRevision()
+        let chat = try await tdlib.request("getChat", ["chat_id": chatId]).object
+        guard revision > cacheGeneration else { return chat }
+        if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
+        recordProtection(chatId, from: chat, snapshot: revision)
+        return chat
     }
 
     /// The chat's current state, if TDLib has announced the chat.
@@ -446,8 +491,7 @@ public actor Translator {
     private func changeState(_ update: JSONObject, _ change: (inout RawChatState) -> Void) async throws -> [Translated] {
         guard let chatId = update.int64("chat_id") else { return [] }
         if rawStates[chatId] == nil {
-            guard let chat = try? await tdlib.request("getChat", ["chat_id": chatId]).object else { return [] }
-            if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
+            guard (try? await loadChatState(chatId)) != nil else { return [] }
         }
         guard var raw = rawStates[chatId] else { return [] }
         stateRevisions[chatId, default: 0] &+= 1
@@ -532,9 +576,27 @@ public actor Translator {
             rawContentType: content.type ?? "unknown",
             reactions: reactions,
             topicId: topicId,
-            poll: poll
+            poll: poll,
+            protectedContent: chatProtection[chatId]?.isProtected != false || Self.isProtected(m)
         )
         return TranslatedMessage(chat: chat, message: message, media: records)
+    }
+
+    /// At the pinned TDLib revision saving is a message flag. Native forwarding
+    /// is a separate messageProperties decision, enforced by forwardMessages.
+    private static func isProtected(_ message: JSONObject) -> Bool {
+        // Foundation can bridge a JSON number 1 to Bool. Require an actual JSON true.
+        func allowsSaving(_ object: JSONObject) -> Bool {
+            guard let value = object["can_be_saved"] else { return false }
+            return (try? JSONValue.convert(value)) == .bool(true)
+        }
+        guard allowsSaving(message) else { return true }
+        if let ephemeral = message.object("ephemeral_content"), !allowsSaving(ephemeral) { return true }
+        return message.bool("has_protected_content") == true
+            || message.bool("has_protected_content_by_current_user") == true
+            || message.bool("has_protected_content_by_other_user") == true
+            || message.object("self_destruct_type") != nil
+            || message.object("content")?.bool("is_secret") == true
     }
 
     private func translateSender(_ sender: JSONObject?, fallbackChat: ChatInfo) async throws -> Sender {
@@ -810,14 +872,13 @@ public actor Translator {
             if let user = chatUsers[chatId] { cached.user = user }
             return cached
         }
+        let generation = cacheGeneration
         let chat: JSONObject
         do {
-            chat = try await tdlib.request("getChat", ["chat_id": chatId]).object
+            chat = try await loadChatState(chatId)
         } catch let error as TDLibError where error.code == 400 || error.code == 404 {
             throw APIError.chatNotMonitorable(chatId)
         }
-        // Updates keep the state current once TDLib has announced the chat.
-        if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
         let title = chat.string("title") ?? ""
         var photo: ChatPhoto?
         if let big = chat.object("photo")?.object("big"), let uniqueId = big.object("remote")?.string("unique_id"), !uniqueId.isEmpty {
@@ -868,7 +929,7 @@ public actor Translator {
         default:
             throw APIError.chatNotMonitorable(chatId)
         }
-        chatCache[chatId] = info
+        if generation == cacheGeneration { chatCache[chatId] = info }
         var result = info
         result.state = state(chatId)
         return result
@@ -1217,8 +1278,10 @@ public actor Translator {
         return SearchPage(messages: collected, totalCount: totalCount, nextCursor: nextCursor, hasMore: hasMore)
     }
 
-    /// Forgets memoised chats and users (after reconnecting, so stale titles are not served).
+    /// A reconnect invalidates both cached permissions and lookups still in flight.
     public func clearCaches() {
+        cacheGeneration = nextProtectionRevision()
+        chatProtection.removeAll()
         chatCache.removeAll()
         userCache.removeAll()
         userPhotos.removeAll()

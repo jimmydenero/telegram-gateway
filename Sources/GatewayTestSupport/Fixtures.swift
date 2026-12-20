@@ -54,7 +54,7 @@ public enum Fixtures {
 
     public static func supergroupChat(id: Int64, supergroupId: Int64, title: String, isChannel: Bool, photoUniqueId: String? = nil, lastMessageId: Int64? = nil) -> JSONBox {
         var object: JSONObject = [
-            "@type": "chat", "id": id, "title": title,
+            "@type": "chat", "id": id, "title": title, "has_protected_content": false,
             "type": ["@type": "chatTypeSupergroup", "supergroup_id": supergroupId, "is_channel": isChannel],
         ]
         if let photoUniqueId {
@@ -69,11 +69,11 @@ public enum Fixtures {
     }
 
     public static func privateChat(userId: Int64, title: String) -> JSONBox {
-        JSONBox(["@type": "chat", "id": userId, "title": title, "type": ["@type": "chatTypePrivate", "user_id": userId]])
+        JSONBox(["@type": "chat", "id": userId, "title": title, "has_protected_content": false, "type": ["@type": "chatTypePrivate", "user_id": userId]])
     }
 
     public static func basicGroupChat(id: Int64, basicGroupId: Int64, title: String) -> JSONBox {
-        JSONBox(["@type": "chat", "id": id, "title": title, "type": ["@type": "chatTypeBasicGroup", "basic_group_id": basicGroupId]])
+        JSONBox(["@type": "chat", "id": id, "title": title, "has_protected_content": false, "type": ["@type": "chatTypeBasicGroup", "basic_group_id": basicGroupId]])
     }
 
     public static func secretChat(id: Int64) -> JSONBox {
@@ -314,7 +314,7 @@ public enum Fixtures {
     public static func message(
         chatId: Int64, id: Int64, sender: JSONObject, date: Int = 1_790_000_000, editDate: Int = 0, isOutgoing: Bool = false,
         content: JSONObject, replyTo: (chatId: Int64, messageId: Int64)? = nil, replyQuote: String? = nil, forward: JSONObject? = nil, albumId: String = "0",
-        sendingState: JSONObject? = nil, interactionInfo: JSONObject? = nil, topic: JSONObject? = nil
+        sendingState: JSONObject? = nil, interactionInfo: JSONObject? = nil, topic: JSONObject? = nil, canBeSaved: Bool? = nil
     ) -> JSONBox {
         var object: JSONObject = [
             "@type": "message", "id": MessageId.toInternal(id), "sender_id": sender, "chat_id": chatId,
@@ -328,6 +328,7 @@ public enum Fixtures {
             }
             object["reply_to"] = reply
         }
+        if let canBeSaved { object["can_be_saved"] = canBeSaved }
         if let forward { object["forward_info"] = forward }
         if let sendingState { object["sending_state"] = sendingState }
         if let interactionInfo { object["interaction_info"] = interactionInfo }
