@@ -121,6 +121,8 @@ public actor Translator {
     /// Track protection separately so read and position updates cannot invalidate a refresh.
     private var chatProtection: [Int64: (revision: UInt64, isProtected: Bool)] = [:]
     private var protectionRevision: UInt64 = 0
+    /// The revision at the last reconnect. Earlier requests cannot repopulate the cache.
+    private var cacheGeneration: UInt64 = 0
     /// A live update can repeat the pre-deletion value while superseding an
     /// in-flight snapshot. Count it even when it produces no event.
     private var stateRevisions: [Int64: UInt64] = [:]
@@ -431,14 +433,22 @@ public actor Translator {
         return publicIds
     }
 
-    func stateRevision(_ chat: Int64) -> UInt64 { stateRevisions[chat] ?? 0 }
+    struct DeletionRefresh: Sendable {
+        let state: UInt64
+        let protection: UInt64
+    }
+
+    /// Reserve the snapshot's place before the monitor issues getChat.
+    func beginDeletionRefresh(_ chat: Int64) -> DeletionRefresh {
+        DeletionRefresh(state: stateRevisions[chat] ?? 0, protection: nextProtectionRevision())
+    }
 
     /// Compare and replace on the same actor that consumes live chat updates.
-    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox, ifUnchanged revision: UInt64) -> ChatState? {
-        guard stateRevision(chat) == revision else { return nil }
+    func refreshAfterDeletion(_ chat: Int64, _ fresh: JSONBox, ifUnchanged revision: DeletionRefresh) -> ChatState? {
+        guard revision.protection > cacheGeneration, (stateRevisions[chat] ?? 0) == revision.state else { return nil }
         chatCache.removeValue(forKey: chat)
         rawStates[chat] = RawChatState(chat: fresh.object)
-        recordProtection(chat, from: fresh.object)
+        recordProtection(chat, from: fresh.object, snapshot: revision.protection)
         return state(chat)
     }
 
@@ -460,6 +470,7 @@ public actor Translator {
     private func loadChatState(_ chatId: Int64) async throws -> JSONObject {
         let revision = nextProtectionRevision()
         let chat = try await tdlib.request("getChat", ["chat_id": chatId]).object
+        guard revision > cacheGeneration else { return chat }
         if rawStates[chatId] == nil { rawStates[chatId] = RawChatState(chat: chat) }
         recordProtection(chatId, from: chat, snapshot: revision)
         return chat
@@ -861,6 +872,7 @@ public actor Translator {
             if let user = chatUsers[chatId] { cached.user = user }
             return cached
         }
+        let generation = cacheGeneration
         let chat: JSONObject
         do {
             chat = try await loadChatState(chatId)
@@ -917,7 +929,7 @@ public actor Translator {
         default:
             throw APIError.chatNotMonitorable(chatId)
         }
-        chatCache[chatId] = info
+        if generation == cacheGeneration { chatCache[chatId] = info }
         var result = info
         result.state = state(chatId)
         return result
@@ -1266,8 +1278,10 @@ public actor Translator {
         return SearchPage(messages: collected, totalCount: totalCount, nextCursor: nextCursor, hasMore: hasMore)
     }
 
-    /// Forgets memoised chats and users (after reconnecting, so stale titles are not served).
+    /// A reconnect invalidates both cached permissions and lookups still in flight.
     public func clearCaches() {
+        cacheGeneration = nextProtectionRevision()
+        chatProtection.removeAll()
         chatCache.removeAll()
         userCache.removeAll()
         userPhotos.removeAll()

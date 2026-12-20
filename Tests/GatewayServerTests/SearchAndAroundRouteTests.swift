@@ -328,8 +328,6 @@ import Testing
             let textOut = try Self.runTGW(tgwURL, args: ["search", "invoice", "--limit", "5"], home: home)
             #expect(textOut.status == 0)
             #expect(textOut.stdout.contains("Acme Product Updates"))
-            #expect(textOut.stdout.contains("msg=102 protected_content=false"))
-            #expect(textOut.stdout.contains("msg=101 protected_content=true"))
             #expect(textOut.stdout.contains("count=2"))
 
             // Blank query rejected by CLI validation

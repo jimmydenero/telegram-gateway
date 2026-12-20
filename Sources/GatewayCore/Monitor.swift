@@ -183,7 +183,7 @@ public actor Monitor {
         // Leave live updates free to run during getChat. Retry only the read if
         // one overtakes the response. Sustained activity yields a partial result.
         for _ in 0..<2 {
-            let revision = await translator.stateRevision(chat)
+            let revision = await translator.beginDeletionRefresh(chat)
             guard isCurrent(session) else { throw DeletionSnapshot.stale }
             let fresh = try await client.request("getChat", ["chat_id": chat])
             guard fresh.object.type == "chat", fresh.object.int64("id") == chat else { throw DeletionSnapshot.unsupported }

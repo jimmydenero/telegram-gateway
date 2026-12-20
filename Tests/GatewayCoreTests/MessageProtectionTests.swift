@@ -121,7 +121,7 @@ struct MessageProtectionTests {
         #expect(try await translator.translateMessage(ordinary).message.protectedContent)
         group.removeValue(forKey: "has_protected_content")
         let known = try await translator.chatInfo(chat)
-        let revision = await translator.stateRevision(chat)
+        let revision = await translator.beginDeletionRefresh(chat)
         let state = await translator.refreshAfterDeletion(chat, JSONBox(group), ifUnchanged: revision)
         #expect(state != nil)
         // Restore only the identity so a second getChat cannot mask the deletion snapshot.
@@ -149,5 +149,46 @@ struct MessageProtectionTests {
             _ = try await translator.translate(update: toggle)
         }
         #expect(try await translator.translateMessage(ordinary).message.protectedContent == live)
+    }
+
+    @Test(arguments: ["getChat", "getSupergroup"])
+    func reconnectDiscardsInFlightPermissionAndChatCache(_ delayed: String) async throws {
+        let fake = FakeTDLib()
+        await Fixtures.populate(fake)
+        let client = InterleavingClient(fake)
+        let translator = Translator(tdlib: client)
+        let ordinary = message(10, canSave: true)
+        await fake.add(message: ordinary)
+        await client.beforeReturning(delayed) {
+            var group = Fixtures.supergroupChat(id: chat, supergroupId: Fixtures.groupSupergroupId, title: "Protected", isChannel: false).object
+            group["has_protected_content"] = true
+            await fake.add(chat: JSONBox(group))
+            await translator.clearCaches()
+        }
+        // The interrupted translation has no fresh permission. History must reload the chat.
+        #expect(try await translator.translateMessage(ordinary).message.protectedContent)
+        let page = try await translator.history(chatId: chat, fromInternalId: 0, offset: 0, limit: 1)
+        #expect(page.first?.message.protectedContent == true)
+        #expect(page.first?.chat.title == "Protected")
+        #expect(await fake.requests(ofType: "getChat").count == 2)
+    }
+
+    @Test func delayedDeletionCannotUndoNewerChatProtection() async throws {
+        let fake = FakeTDLib()
+        await Fixtures.populate(fake)
+        let client = InterleavingClient(fake)
+        let translator = Translator(tdlib: client)
+        let revision = await translator.beginDeletionRefresh(chat)
+        let stale = try await client.request("getChat", ["chat_id": chat])
+        var group = stale.object
+        group["has_protected_content"] = true
+        await fake.add(chat: JSONBox(group))
+        // Apply the older deletion response while the newer chat lookup resolves its title and members.
+        await client.beforeReturning("getSupergroup") {
+            let state = await translator.refreshAfterDeletion(chat, stale, ifUnchanged: revision)
+            #expect(state != nil)
+        }
+        _ = try await translator.chatInfo(chat, refresh: true)
+        #expect(try await translator.translateMessage(message(11, canSave: true)).message.protectedContent)
     }
 }
