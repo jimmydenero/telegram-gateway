@@ -66,8 +66,10 @@ limitations below should inform deployment decisions.
 - **Administration** from the menu bar app and from `tgw`: install and inspect the
   LaunchAgent, reload the configuration in place, change the monitored set, approve, deny
   and revoke, follow the event stream, and act as yourself: `tgw send` (also with
-  `--file`), `tgw forward`, `tgw edit`, `tgw deletion`, `tgw react`, `tgw vote` and
+  `--file`), `tgw forward`, `tgw edit`, `tgw react`, `tgw vote` and
   `tgw chat pin|archive|mute|start`, each asking first unless `--yes`.
+- **[Deletion](api.md#delete)** requires a preview from `tgw deletion options`. Review it
+  and pass its one-use token to the matching command with `--confirm`. There is no `--yes` bypass.
 - **Marking as read**, new: `POST /v1/chats/{chat_id}/read` with `messages:mark_read`, and
   `tgw read`, through `MessageReader`, the one caller of `viewMessages`. Tested with the
   scripted stand-in for TDLib only; see below.

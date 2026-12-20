@@ -208,7 +208,8 @@ The payload is the same as for `message.new`, with `edit_date` set; `occurred_at
 
 Telegram reports deletions in batches and without content, so the payload is a list of ids.
 A permanent Telegram removal or an acknowledged selected deletion invalidates those IDs
-for this account. A cache eviction alone produces nothing. The event makes no claim
+for this account. The gateway omits temporary IDs for unsent messages, even in a batch
+that also removes delivered messages. A cache eviction alone produces nothing. The event makes no claim
 about another person’s device. Apply it idempotently, even for IDs never received.
 
 

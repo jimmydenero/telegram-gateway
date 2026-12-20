@@ -408,8 +408,12 @@ public actor Translator {
     /// Clear translation caches for both provider updates and acknowledgements.
     /// Only the monitor knows which removals were successfully published.
     func translateDeletion(chat: Int64, ids: [Int64]) -> [Int64] {
-        let publicIds = ids.map(MessageId.toPublic).filter { $0 > 0 }
-        for id in publicIds {
+        var publicIds: [Int64] = []
+        for internalId in ids where internalId > 0 {
+            // A dropped send can share its high bits with an unrelated server message.
+            let id = MessageId.toPublic(internalId)
+            guard MessageId.toInternal(id) == internalId else { continue }
+            publicIds.append(id)
             let key = MessageKey(chatId: chat, messageId: id)
             lastReactions[key] = nil
             lastPolls[key] = nil

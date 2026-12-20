@@ -166,6 +166,28 @@ import Testing
         #expect(try await core.store.chat(chat)?.state?.unreadCount == 1)
     }
 
+    // protects: a dropped local send must not remove a real message or silence its subsequent updates
+    @Test func mixedLocalAndServerRemovals() async throws {
+        let (core, _) = try await setup()
+        let reaction = Fixtures.updateMessageInteractionInfo(chatId: chat, id: 14,
+            info: Fixtures.interactionInfo(reactions: [("👍", nil, 1, false)]))
+        await core.monitor.handle(update: reaction)
+        let since = try await core.eventLog.headSeq()
+        let local = MessageId.toInternal(14) + 1
+        await core.monitor.handle(update: JSONBox([
+            "@type": "updateDeleteMessages", "chat_id": chat, "is_permanent": true, "from_cache": false,
+            "message_ids": [local, MessageId.toInternal(13), 0, MessageId.toInternal(-1)],
+        ]))
+        // The unchanged reaction must still be cached, and the edit must still reach subscribers.
+        await core.monitor.handle(update: reaction)
+        await core.monitor.handle(update: Fixtures.updateMessageEdited(chatId: chat, id: 14, editDate: 1_790_000_001))
+        let events = try await core.store.events(since: since, limit: 10,
+            types: [.messageDeleted, .messageReactions, .messageEdited], chatIds: [chat])
+        #expect(events.map(\.type) == [.messageDeleted, .messageEdited])
+        #expect(events.first?.json()["message_ids"] == ["13"])
+        #expect(events.last?.messageId == 14)
+    }
+
     // protects: self-only deletion and the event invalidate exactly the selected IDs once, preserving neighboring history
     @Test func selectedOnly() async throws {
         let (core, service) = try await setup()
