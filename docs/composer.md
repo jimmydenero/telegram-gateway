@@ -1,10 +1,7 @@
 # Account composer v1
 
 [Motley #2783](https://app.motley.io/i/work_item/2783) tracks the personal
-composer integration, including agent approvals. The Motley caller authorizes
-uploaded files and binds write approval to the login, destination and exact
-payload before invoking the gateway. The gateway stages inline album bytes
-temporarily for TDLib using the same media format as a single send.
+composer integration in [AgencyOS PR 3097](https://github.com/jimmydenero/agencyos/pull/3097).
 
 Use the owner token or a linked Motley connection and a monitored chat. Ordinary
 app grants cannot read unsent text or change a draft or schedule. The gateway
@@ -20,8 +17,21 @@ of a capabilities request is
 tgw composer capabilities '{"login_user_id":"11","topic_id":"42"}' --account selected --chat -1009876543210
 ```
 
-The second argument is the complete JSON body. Writes ask for confirmation
-unless given `--yes`. Every body includes the expected Telegram user ID as a
+For small requests the second argument is the complete JSON body. For albums
+or private content use `--stdin` to keep the body out of process arguments.
+Redirect a JSON document or pipe it to the command and close the stream.
+
+```sh
+tgw composer album --stdin --account selected --chat -1009876543210 < album.json
+```
+
+The command reads one object up to the HTTP body limit (64 KiB for actions
+other than albums). Writes ask for confirmation unless given `--yes`. With
+`--stdin` the confirmation comes from the controlling terminal. Without a
+terminal the prompt fails closed. The preview shows album metadata and the
+SHA-256 digest of each encoded item in place of its base64 contents.
+
+Every body includes the expected Telegram user ID as a
 decimal string. Use the same `topic_id` string as the message event for every
 operation on a forum topic. Omit it elsewhere. A `reply_to` is the public message
 ID string in the same chat and topic.
@@ -41,6 +51,36 @@ secret chats, alternate sending identities, paid messages, closed or hidden
 topics and implicit forum destinations are excluded. Member permissions
 determine what can be sent. Each album item and each schedule change has
 additional checks. An empty action list means no supported controls here.
+
+## Motley agent access
+
+Agents use the [registered reads](https://github.com/jimmydenero/agencyos/pull/3097/files#diff-f8e6e419e644bb4cd4dbadf34859d3c526300a1c998cc0325fcd482f930aca98)
+and [registered writes](https://github.com/jimmydenero/agencyos/pull/3097/files#diff-dfc9561ec39dc5282fc8f6005f56a562ddd53534a0a9d3b4570f0c6a35a0ec8a)
+in AgencyOS. The owner CLI and its confirmation flag grant agents no authority.
+
+| Gateway action | Motley tool | Approval |
+| --- | --- | --- |
+| `capabilities`, `list`, `draft` | `list_scheduled_messages` with the corresponding `view` | No Ask under existing read access |
+| `schedule` | `schedule_unified_message` | Ask |
+| `update` | `update_scheduled_message` | Ask |
+| `cancel` | `cancel_scheduled_message` | Ask |
+| `save_draft` | `save_message_draft` | Ask for replacement or clearing |
+| `album`, `send` | `send_personal_telegram_message` | Ask |
+
+AgencyOS checks the signed action session and binds each approval to the
+machine, account, login, chat, topic, reply and exact payload, including the
+scheduled time or revision when present. Changing the target or content needs
+a new approval. See the [agent access and approval tests](https://github.com/jimmydenero/agencyos/pull/3097/files#diff-061dce3c9534f3764f29029a305ec6a70597a6ef303fdc64188a62aa9fb55eb7).
+
+Under [Motley #1132](https://app.motley.io/i/work_item/1132), AgencyOS handles
+uploads through `/api/uploads`. Agents supply Drive `file_ids`. AgencyOS must
+authorize and resolve each file before handing the album to the local gateway.
+Missing or inaccessible files stop the whole request. Only the local transport
+uses the inline format below. The gateway accepts no paths, URLs or unresolved
+file references in an album. It stages temporary private files for TDLib and
+removes them on confirmation. Unconfirmed files can remain until stale upload
+cleanup. See the [CLI and router tests](../Tests/GatewayServerTests/ComposerCommandTests.swift)
+and [album access tests](../Tests/GatewayServerTests/ComposerRouteTests.swift).
 
 ## Native scheduling
 

@@ -416,7 +416,9 @@ Revoking is immediate and permanent; the app has to request access again.
 
 Use `tgw composer <action> '<JSON>' --account <id> --chat <chat_id>` for
 [scheduled messages, drafts, albums and forum topics](composer.md). Specify the
-account and login even for reads. Writes ask first unless given `--yes`.
+account and login even for reads. For albums replace the JSON argument with
+`--stdin` and pipe one request to the command. Writes ask first unless given
+`--yes`. With `--stdin`, confirmation requires a controlling terminal.
 Run the in-process fake tests with `swift test --filter Composer`.
 
 ### `tgw send`

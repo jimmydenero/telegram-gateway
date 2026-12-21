@@ -228,6 +228,35 @@ extension ComposerRouteTests {
                          content: Fixtures.textContent("Hi"), replyTo: (chat, 71), albumId: album, topic: Fixtures.forumTopic(42))
     }
 
+    @Test func albumsNeverResolveCallerReferencesOrAcceptAppGrants() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try await App(uploadDirectory: directory)
+        try await app.monitorDefaults()
+        await State().configure(app.tdlib)
+        let (_, grant) = try await app.makeGrant(scopes: [.messagesSend], chats: .list([Self.chat]))
+        let photo: JSONValue = ["kind": "photo", "file_name": "a.jpg", "mime_type": "image/jpeg", "data_base64": "AQI="]
+        let path = Self.path + "album"
+        try await app.application.test(.router) { client in
+            let denied = try await client.call(.post, path, token: grant, body: [
+                "login_user_id": "11", "media": [photo, photo], "idempotency_key": "grant",
+            ])
+            #expect(denied.status == 403)
+            for field in ["file_path", "url", "file_id", "upload_id"] {
+                var reference = try #require(photo.objectValue)
+                reference["data_base64"] = nil
+                reference[field] = "unauthorized"
+                let result = try await client.call(.post, path, token: Self.token, body: [
+                    "login_user_id": "11", "media": [photo, .object(reference)], "idempotency_key": .string(field),
+                ])
+                #expect(result.code == "unsupported_content")
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        #expect(await app.tdlib.requests(ofType: "sendMessageAlbum").isEmpty)
+        #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
+    }
+
     @Test func albumAndTopicSendRequireConfirmedIds() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
