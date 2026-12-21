@@ -163,3 +163,114 @@ import Testing
         #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
     }
 }
+
+extension ComposerRouteTests {
+    static func target(topic: Int = 42, saved: Bool = true) -> JSONBox {
+        Fixtures.message(chatId: chat, id: 71, sender: Fixtures.userSender(17), content: Fixtures.textContent("Original"),
+                         topic: Fixtures.forumTopic(topic), canBeSaved: saved)
+    }
+
+    @Test func draftsCompareRevisionsAndPreserveTopicAndReply() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        let state = State()
+        await state.configure(app.tdlib, forum: true)
+        await app.tdlib.add(message: Self.target())
+        let read: JSONValue = ["login_user_id": "11", "topic_id": "42"]
+        try await app.application.test(.router) { client in
+            let empty = try await client.call(.post, Self.path + "draft", token: Self.token, body: read)
+            #expect(empty.json["draft"]?["text"] == "")
+            let revision = try #require(empty.json["draft"]?["revision"])
+            let path = Self.path + "save_draft"
+            let saved = try await client.call(.post, path, token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "reply_to": "71", "revision": revision,
+                "text": "Thanks", "idempotency_key": "save",
+            ])
+            #expect(saved.json["topic_id"] == "42")
+            #expect(saved.json["draft"]?["reply_to"] == "71")
+            #expect(saved.json["draft"]?["text"] == "Thanks")
+            let fresh = try #require(saved.json["draft"]?["revision"])
+            let stale = try await client.call(.post, path, token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "revision": revision, "text": "", "idempotency_key": "stale",
+            ])
+            #expect(stale.code == "stale_revision")
+            let clear = try await client.call(.post, path, token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "revision": fresh, "text": "", "idempotency_key": "clear",
+            ])
+            #expect(clear.json["draft"] == empty.json["draft"])
+            state.draft.withLock { $0 = JSONBox(["@type": "draftMessage", "content": ["@type": "draftMessageContentVoiceNote"]]) }
+            let unsupported = try await client.call(.post, path, token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "revision": revision, "text": "overwrite", "idempotency_key": "rich",
+            ])
+            #expect(unsupported.code == "unsupported_content")
+        }
+        let writes = await app.tdlib.requests(ofType: "setChatDraftMessage")
+        #expect(writes.count == 2)
+        #expect(writes.first?.object.object("topic_id")?.int("forum_topic_id") == 42)
+        #expect(writes.first?.object.object("draft_message")?.object("reply_to")?.int64("message_id") == MessageId.toInternal(71))
+        #expect(writes.last?.object["draft_message"] is NSNull)
+    }
+
+    static func sent(_ id: Int64, album: String = "0") -> JSONBox {
+        Fixtures.message(chatId: chat, id: id, sender: Fixtures.userSender(11), isOutgoing: true,
+                         content: Fixtures.textContent("Hi"), replyTo: (chat, 71), albumId: album, topic: Fixtures.forumTopic(42))
+    }
+
+    @Test func albumAndTopicSendRequireConfirmedIds() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try await App(uploadDirectory: directory)
+        try await app.monitorDefaults()
+        await State().configure(app.tdlib, forum: true)
+        await app.tdlib.add(message: Self.target())
+        await app.tdlib.on("sendMessageAlbum") { _ in
+            ["@type": "messages", "messages": [801, 802].map { id -> JSONObject in
+                ["chat_id": Self.chat, "id": id, "sending_state": ["@type": "messageSendingStatePending"]]
+            }]
+        }
+        // Real verdicts can arrive before the HTTP task starts waiting and out of order.
+        for id: Int64 in [802, 801] {
+            await app.deps.sender.observe(JSONBox(["@type": "updateMessageSendSucceeded", "old_message_id": id,
+                                                   "message": Self.sent(id - 700, album: "77").object]))
+        }
+        await app.tdlib.on("sendMessage") { _ in Self.sent(103).object }
+        let photo: JSONValue = ["kind": "photo", "file_name": "a.jpg", "mime_type": "image/jpeg", "data_base64": "AQI=", "caption": "Hi"]
+        let video: JSONValue = ["kind": "video", "file_name": "v.mp4", "mime_type": "video/mp4", "data_base64": "AwQ="]
+        let body: JSONValue = ["login_user_id": "11", "topic_id": "42", "reply_to": "71", "silent": true,
+                               "media": [photo, video], "idempotency_key": "album"]
+        try await app.application.test(.router) { client in
+            let result = try await client.call(.post, Self.path + "album", token: Self.token, body: body)
+            #expect(result.json["message_ids"] == ["101", "102"])
+            let replay = try await client.call(.post, Self.path + "album", token: Self.token, body: body)
+            #expect(replay.json == result.json)
+            let invalid = try await client.call(.post, Self.path + "album", token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "media": [video, photo], "idempotency_key": "caption",
+            ])
+            #expect(invalid.code == "unsupported_content")
+            let send = try await client.call(.post, Self.path + "send", token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "reply_to": "71", "text": "Hi", "silent": true, "idempotency_key": "send",
+            ])
+            #expect(send.json["message_ids"] == ["103"])
+            for target in [Self.target(topic: 43), Self.target(saved: false)] {
+                await app.tdlib.add(message: target)
+                let refused = try await client.call(.post, Self.path + "send", token: Self.token, body: [
+                    "login_user_id": "11", "topic_id": "42", "reply_to": "71", "text": "Hi", "idempotency_key": .string(UUID().uuidString),
+                ])
+                #expect(refused.status == 403)
+            }
+        }
+        for type in ["sendMessageAlbum", "sendMessage"] {
+            let writes = await app.tdlib.requests(ofType: type)
+            #expect(writes.count == 1)
+            #expect(writes.first?.object.int64("chat_id") == Self.chat)
+            #expect(writes.first?.object.object("topic_id")?.int("forum_topic_id") == 42)
+            #expect(writes.first?.object.object("reply_to")?.int64("message_id") == MessageId.toInternal(71))
+            #expect(writes.first?.object.object("options")?.bool("disable_notification") == true)
+        }
+        let album = await app.tdlib.requests(ofType: "sendMessageAlbum").first
+        let contents = try #require(album?.object["input_message_contents"] as? [JSONObject])
+        #expect(contents.map(\.type) == ["inputMessagePhoto", "inputMessageVideo"])
+        #expect(contents.first?.object("caption")?.string("text") == "Hi")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+}
