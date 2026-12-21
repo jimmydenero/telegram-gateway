@@ -481,3 +481,64 @@ extension ComposerRouteTests {
         #expect(await app.tdlib.requests(ofType: "sendMessage").count == 1)
     }
 }
+
+extension ComposerRouteTests {
+    @Test(arguments: ["complete", "allLate", "failed", "differentAlbum", "wrongLogin", "duplicateId", "missingReply"])
+    func lateAlbumVerdictsNeverResend(outcome: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try await App(uploadDirectory: directory)
+        try await app.monitorDefaults()
+        await State().configure(app.tdlib, forum: true)
+        await app.tdlib.add(message: Self.target())
+        await app.tdlib.on("sendMessageAlbum") { _ in
+            ["@type": "messages", "messages": [801, 802, 803].map { id -> JSONObject in
+                ["chat_id": Self.chat, "id": id, "sending_state": ["@type": "messageSendingStatePending"]]
+            }]
+        }
+        let sender = app.deps.sender
+        // Exercise both a mixed batch and a batch whose first item also times out.
+        let delayedFirst = outcome == "allLate" || outcome == "missingReply"
+        var initial = Self.sent(101, album: "77").object
+        if outcome == "missingReply" { initial["reply_to"] = nil }
+        let firstVerdict = JSONBox(["@type": "updateMessageSendSucceeded", "old_message_id": 801, "message": initial])
+        if !delayedFirst { await sender.observe(firstVerdict) }
+        let photo: JSONValue = ["kind": "photo", "file_name": "a.jpg", "mime_type": "image/jpeg", "data_base64": "AQI="]
+        let body: JSONValue = ["login_user_id": "11", "topic_id": "42", "reply_to": "71",
+                               "media": [photo, photo, photo], "idempotency_key": "late"]
+        let path = Self.path + "album"
+        let clock = app.clock
+        try await app.application.test(.router) { client in
+            async let first = client.call(.post, path, token: Self.token, body: body)
+            try await clock.waitForSleepers(delayedFirst ? 3 : 2)
+            clock.advance(by: .seconds(31))
+            let timeout = try await first
+            #expect(timeout.code == "send_timeout")
+            await sender.observe(JSONBox(["@type": "updateMessageSendSucceeded", "old_message_id": 803,
+                                          "message": Self.sent(103, album: "77").object]))
+            let partial = try await client.call(.post, path, token: Self.token, body: body)
+            #expect(partial.code == "composer_pending")
+            var last = Self.sent(outcome == "duplicateId" ? 103 : 102, album: outcome == "differentAlbum" ? "88" : "77").object
+            if outcome == "wrongLogin" { last["sender_id"] = Fixtures.userSender(12) }
+            await sender.observe(JSONBox(["@type": outcome == "failed" ? "updateMessageSendFailed" : "updateMessageSendSucceeded",
+                                          "old_message_id": 802, "message": last]))
+            if delayedFirst { await sender.observe(firstVerdict) }
+            var changed = try #require(body.objectValue)
+            changed["silent"] = true
+            let conflict = try await client.call(.post, path, token: Self.token, body: .object(changed))
+            #expect(conflict.code == "idempotency_conflict")
+            let retry = try await client.call(.post, path, token: Self.token, body: body)
+            if outcome == "complete" || outcome == "allLate" {
+                #expect(retry.status == 200)
+                #expect(retry.json["message_ids"] == ["101", "102", "103"])
+                let replay = try await client.call(.post, path, token: Self.token, body: body)
+                #expect(replay.json == retry.json)
+            } else {
+                #expect(retry.code == "composer_pending")
+            }
+        }
+        #expect(await app.tdlib.requests(ofType: "sendMessageAlbum").count == 1)
+        #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+}

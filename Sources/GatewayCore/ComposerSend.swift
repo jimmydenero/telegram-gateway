@@ -2,6 +2,16 @@ import Foundation
 import TDLibClient
 
 extension MessageSender {
+    enum AlbumPart: Sendable {
+        case waiting(Int64)
+        case confirmed(id: Int64, album: Int64)
+
+        var isWaiting: Bool {
+            if case .waiting = self { return true }
+            return false
+        }
+    }
+
     func composerSend(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> JSONObjectValue {
         var fields = request.destination
         fields["reply_to"] = request.replyTarget
@@ -75,26 +85,66 @@ extension MessageSender {
 
         // Register every verdict even if another item fails or times out.
         let pending = rows.map(JSONBox.init)
-        let confirmed = try await withThrowingTaskGroup(of: (Int, JSONBox).self) { group in
+        let parts = try await withThrowingTaskGroup(of: (Int, AlbumPart).self) { group in
             for (index, box) in pending.enumerated() {
                 let directory = directories[index]
                 group.addTask {
-                    (index, try await self.confirm(box, chatId: request.chat, upload: directory))
+                    do {
+                        let sent = try await self.confirm(box, chatId: request.chat, upload: directory)
+                        return (index, try request.albumPart(sent, index: index))
+                    } catch let error as APIError where error.code == "send_timeout" {
+                        guard let localId = box.object.int64("id") else { throw ComposerAction.unconfirmed }
+                        return (index, .waiting(localId))
+                    }
                 }
             }
-            var results: [(Int, JSONBox)] = []
+            var results: [(Int, AlbumPart)] = []
             for try await result in group { results.append(result) }
-            return results.sorted { $0.0 < $1.0 }
+            return results.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        let ids = try confirmed.map { try request.confirmedId($0.1.object, checkReply: $0.0 == 0) }
-        let albums = Set(confirmed.compactMap { $0.1.object.int64("media_album_id") })
-        guard Set(ids).count == rows.count, albums.count == 1, let album = albums.first, album != 0,
-              confirmed.allSatisfy({ $0.1.object.int64("media_album_id") == album }) else { throw ComposerAction.unconfirmed }
-        return ["message_ids": .array(ids.map { .id($0) })]
+        if parts.contains(where: \.isWaiting), let key = request.key {
+            pendingAlbums.append((key, parts))
+            if pendingAlbums.count > 128 { pendingAlbums.removeFirst() }
+            throw APIError.sendTimeout(chatId: request.chat, after: timeout)
+        }
+        guard let result = request.albumReceipt(parts) else { throw ComposerAction.unconfirmed }
+        return result
+    }
+
+    /// Called only after the store has matched the complete original fingerprint.
+    /// Leave partial verdicts available for another retry. Never re-dispatch.
+    func recoverAlbum(_ request: ComposerRequest, key: String) -> JSONObjectValue? {
+        guard let pending = pendingAlbums.first(where: { $0.key == key }) else { return nil }
+        var parts = pending.parts
+        for (index, part) in parts.enumerated() {
+            guard case .waiting(let localId) = part else { continue }
+            guard let message = lateAlbumMessage(chatId: request.chat, localId: localId),
+                  let confirmed = try? request.albumPart(message, index: index) else { return nil }
+            parts[index] = confirmed
+        }
+        return request.albumReceipt(parts)
     }
 }
 
 extension ComposerRequest {
+    func albumPart(_ message: JSONBox, index: Int) throws -> MessageSender.AlbumPart {
+        let id = try confirmedId(message.object, checkReply: index == 0)
+        guard let album = message.object.int64("media_album_id"), album != 0 else { throw ComposerAction.unconfirmed }
+        return .confirmed(id: id, album: album)
+    }
+
+    func albumReceipt(_ parts: [MessageSender.AlbumPart]) -> JSONObjectValue? {
+        var ids: [Int64] = []
+        var group: Int64?
+        for part in parts {
+            guard case .confirmed(let id, let album) = part, group == nil || group == album,
+                  !ids.contains(id) else { return nil }
+            group = album
+            ids.append(id)
+        }
+        return ["message_ids": .array(ids.map { .id($0) })]
+    }
+
     func confirmedId(_ message: JSONObject, checkReply: Bool) throws -> Int64 {
         guard message.type == "message", let id = message.int64("id"), id > 0, id == MessageId.toInternal(MessageId.toPublic(id)),
               message.int64("chat_id") == chat, matchesTopic(message),

@@ -134,6 +134,11 @@ extension Store {
         }
         try setMeta(key, JSONValue.object(["fingerprint": .string(fingerprint)]).serializedString())
     }
+
+    func finishComposer(_ key: String, fingerprint: String, receipt: JSONObjectValue) throws {
+        let record: JSONValue = ["fingerprint": .string(fingerprint), "result": .object(receipt)]
+        try setMeta(key, record.serializedString())
+    }
 }
 
 extension MessageSender {
@@ -173,7 +178,17 @@ extension MessageSender {
         var payload = request.body
         payload["idempotency_key"] = nil
         let fingerprint = request.digest([.string(request.action.rawValue), .object(payload)])
-        if var previous = try await store.composerReceipt(key, fingerprint: fingerprint) {
+        let stored: JSONObjectValue?
+        do {
+            stored = try await store.composerReceipt(key, fingerprint: fingerprint)
+        } catch let error as APIError where error.code == "composer_pending" && request.action == .album {
+            guard let receipt = recoverAlbum(request, key: key) else { throw error }
+            try await verify(request, using: client)
+            try await store.finishComposer(key, fingerprint: fingerprint, receipt: receipt)
+            forgetAlbum(key, chatId: request.chat)
+            return receipt
+        }
+        if var previous = stored {
             if request.action == .update {
                 let current = try await currentSchedule(request, using: client)
                 guard current.json["revision"] == previous["message"]?["revision"] else { throw ComposerAction.stale }
@@ -211,8 +226,7 @@ extension MessageSender {
                 receipt[field] = .object(row)
             }
         }
-        let record: JSONValue = ["fingerprint": .string(fingerprint), "result": .object(receipt)]
-        try await store.setMeta(key, record.serializedString())
+        try await store.finishComposer(key, fingerprint: fingerprint, receipt: receipt)
         return result
     }
 }

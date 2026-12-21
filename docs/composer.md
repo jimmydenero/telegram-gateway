@@ -57,6 +57,11 @@ additional checks. An empty action list means no supported controls here.
 Agents use the [registered reads](https://github.com/jimmydenero/agencyos/pull/3097/files#diff-f8e6e419e644bb4cd4dbadf34859d3c526300a1c998cc0325fcd482f930aca98)
 and [registered writes](https://github.com/jimmydenero/agencyos/pull/3097/files#diff-dfc9561ec39dc5282fc8f6005f56a562ddd53534a0a9d3b4570f0c6a35a0ec8a)
 in AgencyOS. The owner CLI and its confirmation flag grant agents no authority.
+The Mac app packages the gateway revision in `apple/app.json` under
+`telegram_gateway.commit`. Verify this pin on the same AgencyOS revision as
+the registry and its approval tests. The [paired package](https://github.com/jimmydenero/agencyos/blob/333192a0b8d4eabb8406ff20f4cfe3e4d7ab6aae/apple/app.json#L35-L40)
+and [integration tests](https://github.com/jimmydenero/agencyos/blob/333192a0b8d4eabb8406ff20f4cfe3e4d7ab6aae/server/test/agencyos/messages/mac_reads_test.exs#L726-L858)
+show how these ship together.
 
 | Gateway action | Motley tool | Approval |
 | --- | --- | --- |
@@ -192,7 +197,17 @@ database retains a fingerprint and receipt without text or media. A replay
 of an update needs the same revision still in Telegram. Conflicting reuse
 returns `409 idempotency_conflict`. A reserved key without a receipt returns
 `409 composer_pending`, including after interruption. Check Telegram before
-issuing another write. An album can partially succeed even on timeout.
+issuing another write.
+
+An album can partially succeed after the 30-second confirmation window.
+After `504 send_timeout`, retry the identical request with the **same key**.
+The gateway checks for late Telegram confirmations without sending again.
+Only a complete set of distinct IDs from one album with the original login,
+chat, topic and reply can become a saved receipt. The IDs follow input order.
+Missing, failed or inconsistent confirmations leave the key pending.
+Recovery requires the running sender's in-memory records (up to 128 timed-out
+albums and 1,024 buffered verdicts). After restart or eviction, a pending key
+remains reserved. Check Telegram before considering any new send.
 
 Refresh on `409 stale_revision` or `login_changed`. Wait for another write in
 the same chat on `409 composer_busy`. Unsupported content returns 422,

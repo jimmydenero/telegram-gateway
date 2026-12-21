@@ -40,12 +40,14 @@ public actor MessageSender {
     let rateLimiter: RateLimiter
     let clock: any GatewayClock
     let accountId: String?
-    private let timeout: Duration
+    let timeout: Duration
 
     let uploadDirectory: URL?
     private let extraOutboxDirectories: [URL]
     // Prevent reentrant writes comparing the same draft or schedule revision.
     var composing: Set<Int64> = []
+    // Keep only IDs for timed-out albums. The durable key stays reserved after eviction.
+    var pendingAlbums: [(key: String, parts: [AlbumPart])] = []
     private var uploads: [Key: URL] = [:]
     private var waiting: [Key: CheckedContinuation<Outcome, Never>] = [:]
     /// Verdicts that arrived before `send` started waiting for them (the update stream and
@@ -313,6 +315,22 @@ public actor MessageSender {
 
     /// The number of sends waiting for Telegram's verdict (tests).
     public var waitingCount: Int { waiting.count }
+
+    /// A verdict arriving after the timer won is buffered just like one arriving
+    /// before the waiter registered. Never guess between conflicting outcomes.
+    func lateAlbumMessage(chatId: Int64, localId: Int64) -> JSONBox? {
+        let key = Key(chatId: chatId, localId: localId)
+        let matches = early.filter { $0.key == key }
+        guard matches.count == 1, case .succeeded(let message) = matches.first?.outcome else { return nil }
+        return message
+    }
+
+    func forgetAlbum(_ key: String, chatId: Int64) {
+        guard let index = pendingAlbums.firstIndex(where: { $0.key == key }) else { return }
+        for case .waiting(let localId) in pendingAlbums.remove(at: index).parts {
+            early.removeAll { $0.key == Key(chatId: chatId, localId: localId) }
+        }
+    }
 
     private func verdict(for key: Key, wait timeout: Duration) async -> Outcome {
         if let index = early.firstIndex(where: { $0.key == key }) {
