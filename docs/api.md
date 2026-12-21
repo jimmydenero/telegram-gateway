@@ -1880,7 +1880,7 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 | Not supported | What happens instead |
 |---|---|
 | Showing "typing…", joining existing groups or joining or leaving channels, appearing online | Not possible. Marking as read is possible only [on request](#marking-as-read), with `messages:mark_read`. |
-| Sending several files as one album, scheduling messages, sending into a forum topic | Not supported; each file is its own message. |
+| Albums, scheduling, drafts and forum sends | Available through the [account composer](composer.md) for the owner. |
 | Editing another person’s message | Only the account’s own messages can be edited. See [Delete](#delete) for received-message permissions. |
 | Reaching the API from another machine | The gateway listens on `127.0.0.1` only. An app on another machine receives events through a [webhook](#webhooks); the WebSocket, history and media endpoints are reachable only from the Mac that runs the gateway. The one exception is a Volgenic server the user linked with `tgw link add`: the gateway dials it and carries its requests ([link.md](link.md)). |
 | Calling the API from a web page | No CORS headers, and the WebSocket needs an `Authorization` header, which browsers cannot set. |
@@ -1918,6 +1918,7 @@ Every existing `/v1/*` and `/v1/admin/*` route has an identical account-scoped f
 | app | POST | `/v1/chats/{chat_id}/messages/{message_id}/poll` | `messages:send` | Vote in a poll, or take the vote back |
 | app | PATCH | `/v1/chats/{chat_id}` | `chats:manage` | Pin, archive or mute a chat |
 | app | POST | `/v1/chats/{chat_id}/read` | `messages:mark_read` | Mark the chat read as the user |
+| admin | POST | `/v1/accounts/{account_id}/chats/{chat_id}/composer/{action}` | admin | [Account composer v1](composer.md) |
 | app | GET | `/v1/accounts/{account_id}/groups/capabilities` | authenticated | Discover [group actions v1](groups.md) |
 | app | POST | `/v1/accounts/{account_id}/groups/{action}` | [action-specific](groups.md) | Create, inspect, manage or leave a group |
 | app | POST | `/v1/chats` | `chats:manage` | Find a chat by username or phone number |

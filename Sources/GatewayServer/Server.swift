@@ -1,6 +1,7 @@
 import Foundation
 import GatewayCore
 import Hummingbird
+import HTTPTypes
 import HummingbirdWebSocket
 import Logging
 import NIOCore
@@ -28,6 +29,20 @@ public enum GatewayServer {
             .add(middleware: AuthMiddleware(accounts: deps.accounts, rateLimiter: deps.rateLimiter, scoped: true))
         AppRoutes(deps: deps).register(on: scoped)
         AppRoutes(deps: deps).registerDeletion(on: scoped)
+        scoped.post("/chats/:chat_id/composer/:action") { request, context in
+            let principal = try context.requirePrincipal()
+            guard principal.isAdmin else { throw APIError.adminOnly }
+            guard let action = ComposerAction(rawValue: try context.parameters.require("action")) else { throw APIError.notFound }
+            let chat = try parseChatId(context.parameters.require("chat_id"), field: "chat_id")
+            var body = try await jsonBody(request, context, limit: action == .album ? ActionInput.maxUploadBodyBytes : nil)
+            if let name = HTTPField.Name("Idempotency-Key"), let header = request.headers[name] {
+                guard body["idempotency_key"] == nil || body["idempotency_key"] == .string(header) else {
+                    throw APIError.invalidRequest("idempotency_key", "conflicting keys")
+                }
+                body["idempotency_key"] = .string(header)
+            }
+            return json(try await context.requireAccount().composer(action, body, chat: chat, as: principal))
+        }
         // A changed primary account must never redirect a group action or a creation retry.
         scoped.get("/groups/capabilities") { _, context in
             let runtime = try context.requireAccount()

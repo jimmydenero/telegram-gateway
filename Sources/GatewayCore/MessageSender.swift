@@ -44,6 +44,8 @@ public actor MessageSender {
 
     let uploadDirectory: URL?
     private let extraOutboxDirectories: [URL]
+    // Prevent reentrant writes comparing the same draft or schedule revision.
+    var composing: Set<Int64> = []
     private var uploads: [Key: URL] = [:]
     private var waiting: [Key: CheckedContinuation<Outcome, Never>] = [:]
     /// Verdicts that arrived before `send` started waiting for them (the update stream and
