@@ -15,6 +15,8 @@ import Testing
 
     final class State: Sendable {
         let scheduled = Mutex<JSONBox?>(nil)
+        let otherSchedule = Mutex<JSONBox?>(nil)
+        let permissionChecks = Mutex(0)
         let draft = Mutex<JSONBox?>(nil)
 
         func configure(_ fake: FakeTDLib, forum: Bool = false) async {
@@ -39,7 +41,8 @@ import Testing
                 ["@type": "messageProperties", "can_edit_scheduling_state": true, "can_be_deleted_for_all_users": true, "can_be_replied": true]
             }
             await fake.on("getChatScheduledMessages") { _ in
-                let rows = self.scheduled.withLock { $0 }.map { [$0.object] } ?? []
+                var rows = self.scheduled.withLock { $0 }.map { [$0.object] } ?? []
+                if let other = self.otherSchedule.withLock({ $0 }) { rows.append(other.object) }
                 return ["@type": "messages", "messages": rows, "total_count": rows.count]
             }
             await fake.on("sendMessage") { request in
@@ -325,5 +328,127 @@ extension ComposerRouteTests {
         let requests = await app.tdlib.requests(ofType: "sendMessage")
         #expect(requests.count == 1)
         #expect(requests.first?.object.object("options")?.object("scheduling_state")?.int("send_date") == 1790000120)
+    }
+}
+
+extension ComposerRouteTests {
+    @Test func cloudDraftChangesDuringFinalPermissionCheck() async throws {
+        let app = try await App()
+        let state = State()
+        await state.configure(app.tdlib)
+        let chat = Fixtures.privateChatId
+        try await app.deps.monitor.setMonitoredSet(MonitoredSet(chatIds: [chat]))
+        await app.tdlib.on("getChat") { _ in
+            var result = Fixtures.privateChat(userId: chat, title: "Personal").object
+            result["draft_message"] = state.draft.withLock { $0 }?.object
+            return result
+        }
+        await app.tdlib.on("canSendMessageToUser") { _ in
+            // Read, initial write permission, then the final pre-dispatch check.
+            let count = state.permissionChecks.withLock { $0 += 1; return $0 }
+            if count == 3 {
+                let content: JSONObject = ["@type": "draftMessageContentText", "text": Fixtures.formattedText("Newer")]
+                state.draft.withLock { $0 = JSONBox(["@type": "draftMessage", "content": content]) }
+            }
+            return ["@type": "canSendMessageToUserResultOk"]
+        }
+        let path = "/v1/accounts/default/chats/\(chat)/composer/"
+        try await app.application.test(.router) { client in
+            let original = try await client.call(.post, path + "draft", token: Self.token, body: ["login_user_id": "11"])
+            let revision = try #require(original.json["draft"]?["revision"])
+            let save = try await client.call(.post, path + "save_draft", token: Self.token, body: [
+                "login_user_id": "11", "revision": revision, "text": "Older", "idempotency_key": "draft-race",
+            ])
+            #expect(save.code == "stale_revision")
+        }
+        #expect(await app.tdlib.requests(ofType: "setChatDraftMessage").isEmpty)
+    }
+
+    @Test func lostReplyDuringAlbumPreparationAbortsAndCleansFiles() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try await App(uploadDirectory: directory)
+        try await app.monitorDefaults()
+        let state = State()
+        await state.configure(app.tdlib, forum: true)
+        await app.tdlib.on("getForumTopic") { _ in
+            state.permissionChecks.withLock { $0 += 1 }
+            return ["@type": "forumTopic", "info": [
+                "chat_id": Self.chat, "forum_topic_id": 42, "is_closed": false, "is_hidden": false,
+            ] as JSONObject]
+        }
+        await app.tdlib.on("getMessage") { _ in
+            if state.permissionChecks.withLock({ $0 }) > 1 { throw TDLibError(code: 404, message: "Gone") }
+            return Self.target().object
+        }
+        let photo: JSONValue = ["kind": "photo", "file_name": "a.jpg", "mime_type": "image/jpeg", "data_base64": "AQI="]
+        try await app.application.test(.router) { client in
+            let response = try await client.call(.post, Self.path + "album", token: Self.token, body: [
+                "login_user_id": "11", "topic_id": "42", "reply_to": "71", "media": [photo, photo], "idempotency_key": "lost",
+            ])
+            #expect(response.code == "reply_target_not_found")
+        }
+        #expect(await app.tdlib.requests(ofType: "sendMessageAlbum").isEmpty)
+        #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @Test func knownTextRemainsEditableBesideUnsupportedMedia() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        let state = State()
+        await state.configure(app.tdlib)
+        let date: JSONObject = ["@type": "messageSchedulingStateSendAtDate", "send_date": 1790000120, "repeat_period": 0]
+        var photo = state.row(date).object
+        photo["content"] = Fixtures.photoContent(caption: "Separate photo")
+        let duplicate = JSONBox(photo)
+        photo["id"] = try #require(photo.int64("id")) + 8
+        let separate = JSONBox(photo)
+        state.otherSchedule.withLock { $0 = separate }
+        try await app.application.test(.router) { client in
+            let created = try await client.call(.post, Self.path + "schedule", token: Self.token, body: [
+                "login_user_id": "11", "text": "Later", "send_at": 1790000120, "idempotency_key": "start",
+            ])
+            let id = try #require(created.json["message"]?["id"])
+            let revision = try #require(created.json["message"]?["revision"])
+            let list = try await client.call(.post, Self.path + "list", token: Self.token, body: ["login_user_id": "11"])
+            #expect(list.code == "unsupported_content")
+            state.otherSchedule.withLock { $0 = duplicate }
+            let ambiguous = try await client.call(.post, Self.path + "cancel", token: Self.token, body: [
+                "login_user_id": "11", "id": id, "revision": revision, "idempotency_key": "ambiguous",
+            ])
+            #expect(ambiguous.code == "stale_revision")
+            state.otherSchedule.withLock { $0 = separate }
+            let update = try await client.call(.post, Self.path + "update", token: Self.token, body: [
+                "login_user_id": "11", "id": id, "revision": revision, "send_at": 1790000240, "idempotency_key": "edit",
+            ])
+            let fresh = try #require(update.json["message"]?["revision"])
+            let cancel = try await client.call(.post, Self.path + "cancel", token: Self.token, body: [
+                "login_user_id": "11", "id": id, "revision": fresh, "idempotency_key": "cancel",
+            ])
+            #expect(cancel.json["cancelled_id"] == id)
+        }
+        #expect(await app.tdlib.requests(ofType: "deleteMessages").count == 1)
+    }
+
+    @Test func localRateLimitDoesNotReserveTheWriteKey() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        await State().configure(app.tdlib)
+        for _ in 0..<MessageSender.sendsPerMinute {
+            _ = await app.deps.rateLimiter.hit("send:default:admin", limit: MessageSender.sendsPerMinute)
+        }
+        let body: JSONValue = ["login_user_id": "11", "text": "Later", "send_at": 1790000300, "idempotency_key": "limited"]
+        try await app.application.test(.router) { client in
+            let path = Self.path + "schedule"
+            let limited = try await client.call(.post, path, token: Self.token, body: body)
+            #expect(limited.status == 429)
+            #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
+            app.clock.advance(by: .seconds(60))
+            let retry = try await client.call(.post, path, token: Self.token, body: body)
+            #expect(retry.status == 200)
+            #expect(retry.json["message"]?["text"] == "Later")
+        }
+        #expect(await app.tdlib.requests(ofType: "sendMessage").count == 1)
     }
 }
