@@ -229,6 +229,12 @@ public actor MessageSender {
     }
 
     func settle(_ box: JSONBox, chatId: Int64, upload: URL? = nil, wait: Duration? = nil) async throws -> Message {
+        let confirmed = try await confirm(box, chatId: chatId, upload: upload, wait: wait)
+        return try await translator.translateMessage(confirmed).message
+    }
+
+    /// The composer needs the native scheduling state and the unshifted scheduled id.
+    func confirm(_ box: JSONBox, chatId: Int64, upload: URL? = nil, wait: Duration? = nil) async throws -> JSONBox {
         let pending = box.object
         guard let localId = pending.int64("id") else {
             if let upload { try? FileManager.default.removeItem(at: upload) }
@@ -250,7 +256,7 @@ public actor MessageSender {
         switch outcome {
         case .succeeded(let message):
             cleanUpload(key)
-            return try await translator.translateMessage(message).message
+            return message
         case .failed(let code, let message):
             cleanUpload(key)
             throw MessageSender.apiError(code: code, message: message)

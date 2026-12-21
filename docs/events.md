@@ -626,3 +626,9 @@ then call `getGroup` when needed. Telegram may send several changes together, re
 omit an individual member update. Refresh when opening the group too. The gateway also issues
 this hint after membership operations, including leave. The usual `chat.updated` event continues
 to carry title, photo and member count changes under `chats:read`.
+
+### Scheduled messages
+
+A scheduled message is still private while it waits in Telegram. Creating or editing
+the scheduled copy does not publish a message event. After delivery the ordinary
+message has its own public ID.
