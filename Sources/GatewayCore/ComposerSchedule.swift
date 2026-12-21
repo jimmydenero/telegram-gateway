@@ -6,6 +6,15 @@ struct ScheduledText: Sendable {
     let json: JSONValue
     let reply: Int64?
 
+    static func opaqueId(_ message: JSONObject, request: ComposerRequest) -> JSONValue? {
+        guard let id = message.int64("id"), id > 0, id & 7 == 4 else { return nil }
+        // Pinned td/telegram/MessageId.h: the date occupies the high bits and
+        // changes on reschedule. Bits 3...20 identify the scheduled server row.
+        let server = (id >> 3) & 0x3ffff
+        guard server > 0 else { return nil }
+        return .string(request.digest(["scheduled", .id(server)]))
+    }
+
     init(_ message: JSONObject, request: ComposerRequest) throws {
         guard message.type == "message", message.int64("chat_id") == request.chat, request.matchesTopic(message),
               message.object("sending_state") == nil, message.bool("is_outgoing") == true,
@@ -17,12 +26,8 @@ struct ScheduledText: Sendable {
               state.int("repeat_period") == 0, let date = state.int("send_date"), date > 0,
               let content = message.object("content"), content.type == "messageText",
               let text = content.object("text")?.string("text"),
-              let id = message.int64("id"), id > 0, id & 7 == 4 else { throw ComposerAction.unsupported }
+              let id = message.int64("id"), let opaque = Self.opaqueId(message, request: request) else { throw ComposerAction.unsupported }
 
-        // Pinned td/telegram/MessageId.h: the date occupies the high bits and
-        // changes on reschedule. Bits 3...20 identify the scheduled server row.
-        let server = (id >> 3) & 0x3ffff
-        guard server > 0 else { throw ComposerAction.unsupported }
         nativeId = id
         if let target = message.object("reply_to") {
             guard target.type == "messageReplyToMessage", target.int64("chat_id") == request.chat,
@@ -30,10 +35,9 @@ struct ScheduledText: Sendable {
                   MessageId.toInternal(MessageId.toPublic(internalId)) == internalId else { throw ComposerAction.unsupported }
             reply = MessageId.toPublic(internalId)
         } else { reply = nil }
-        let opaque = request.digest(["scheduled", .id(server)])
         let revision = request.digest([.id(id), try JSONValue.convert(state), try JSONValue.convert(content),
                                        try JSONValue.convert(message.object("reply_to") ?? [:])])
-        json = ["id": .string(opaque), "send_at": .number(Double(date)), "text": .string(text), "revision": .string(revision)]
+        json = ["id": opaque, "send_at": .number(Double(date)), "text": .string(text), "revision": .string(revision)]
     }
 }
 
@@ -51,17 +55,25 @@ extension MessageSender {
         return JSONBox(["@type": "messageSchedulingStateSendAtDate", "send_date": date, "repeat_period": 0])
     }
 
-    func scheduled(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> [ScheduledText] {
+    private func scheduledRows(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> [JSONBox] {
         let result = try await perform("getChatScheduledMessages", ["chat_id": request.chat], using: client)
         guard result.object.type == "messages", let rows = result.object["messages"] as? [JSONObject],
               rows.allSatisfy({ $0.int64("chat_id") == request.chat }) else { throw ComposerAction.unconfirmed }
-        return try rows.filter(request.matchesTopic).map { try ScheduledText($0, request: request) }
+        return rows.filter(request.matchesTopic).map(JSONBox.init)
+    }
+
+    func scheduled(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> [ScheduledText] {
+        try await scheduledRows(request, using: client).map { try ScheduledText($0.object, request: request) }
     }
 
     func currentSchedule(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> ScheduledText {
-        let matches = try await scheduled(request, using: client).filter { $0.json["id"] == request.body["id"] }
+        // Unrelated schedules may be media or repeats. Validate the unique target
+        // only after resolving its scoped id, including any ambiguous copies.
+        let matches = try await scheduledRows(request, using: client).filter {
+            ScheduledText.opaqueId($0.object, request: request) == request.body["id"]
+        }
         guard matches.count == 1, let row = matches.first else { throw ComposerAction.stale }
-        return row
+        return try ScheduledText(row.object, request: request)
     }
 
     func changeSchedule(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> JSONObjectValue {

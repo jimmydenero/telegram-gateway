@@ -111,9 +111,8 @@ extension AccountRuntime {
 }
 
 extension Store {
-    /// Reserve before dispatch. A crash, timeout or partial album must never permit a
-    /// second Telegram write. Store no draft or scheduled text, even in receipts.
-    func claimComposer(_ key: String, fingerprint: String) throws -> JSONObjectValue? {
+    /// Reads and successful retries neither spend send budget nor reserve new keys.
+    func composerReceipt(_ key: String, fingerprint: String) throws -> JSONObjectValue? {
         if let existing = try meta(key) {
             let record = try JSONValue.parse(existing)
             guard record["fingerprint"] == .string(fingerprint) else {
@@ -124,8 +123,16 @@ extension Store {
             }
             return result
         }
-        try setMeta(key, JSONValue.object(["fingerprint": .string(fingerprint)]).serializedString())
         return nil
+    }
+
+    /// Recheck on the store actor in case a different chat claimed this key
+    /// while we checked the rate limit. Never release an uncertain write.
+    func reserveComposer(_ key: String, fingerprint: String) throws {
+        guard try composerReceipt(key, fingerprint: fingerprint) == nil else {
+            throw APIError(status: 409, code: "composer_busy", message: "Retry to collect the existing receipt.")
+        }
+        try setMeta(key, JSONValue.object(["fingerprint": .string(fingerprint)]).serializedString())
     }
 }
 
@@ -153,7 +160,7 @@ extension MessageSender {
         guard let key = request.key else {
             let result: JSONObjectValue
             if request.action == .draft {
-                result = ["draft": try request.draft(access.source.object)]
+                result = ["draft": try await currentDraft(request, using: client)]
             } else {
                 let rows = try await scheduled(request, using: client)
                 result = ["messages": .array(rows.map(\.json))]
@@ -166,7 +173,7 @@ extension MessageSender {
         var payload = request.body
         payload["idempotency_key"] = nil
         let fingerprint = request.digest([.string(request.action.rawValue), .object(payload)])
-        if var previous = try await store.claimComposer(key, fingerprint: fingerprint) {
+        if var previous = try await store.composerReceipt(key, fingerprint: fingerprint) {
             if request.action == .update {
                 let current = try await currentSchedule(request, using: client)
                 guard current.json["revision"] == previous["message"]?["revision"] else { throw ComposerAction.stale }
@@ -185,6 +192,7 @@ extension MessageSender {
         }
         _ = try await limitAndRequireLive(.admin)
         if let reply = request.reply { try await checkComposerReply(reply, request, using: client) }
+        try await store.reserveComposer(key, fingerprint: fingerprint)
         let result: JSONObjectValue
         switch request.action {
         case .schedule, .album, .send:

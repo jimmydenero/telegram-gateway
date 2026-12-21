@@ -19,4 +19,21 @@ import Testing
             #expect(events.isEmpty)
         }
     }
+
+    @Test func scheduledPollAndReactionUpdatesCannotPublishOrSeedCaches() async throws {
+        let translator = Translator(tdlib: FakeTDLib())
+        let delivered = MessageId.toInternal(33)
+        for (type, field, value) in [
+            ("updateMessageContent", "new_content", Fixtures.pollContent(question: "Unsent?", options: [("Yes", 1, false)])),
+            ("updateMessageInteractionInfo", "interaction_info", Fixtures.interactionInfo(reactions: [("👍", nil, 1, false)])),
+        ] {
+            func update(_ id: Int64) -> JSONBox {
+                JSONBox(["@type": type, "chat_id": 10, "message_id": id, field: value])
+            }
+            let hidden = try await translator.translate(update: update(delivered | 12))
+            #expect(hidden.isEmpty)
+            let published = try await translator.translate(update: update(delivered))
+            #expect(published.count == 1)
+        }
+    }
 }

@@ -28,12 +28,21 @@ extension ComposerRequest {
 }
 
 extension MessageSender {
+    /// Access checks may wait on Telegram while another device changes the draft.
+    /// Always take the snapshot after those checks, from the exact destination.
+    func currentDraft(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> JSONValue {
+        let source: JSONBox?
+        if let topic = request.topic {
+            source = try await composerTopic(topic, chat: request.chat, using: client)
+        } else {
+            source = try await composerChat(request, using: client)
+        }
+        guard let source else { throw ComposerAction.denied }
+        return try request.draft(source.object)
+    }
+
     func saveDraft(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> JSONObjectValue {
         let text = try ActionInput.string(request.body, "text")
-        let latest = try await composerAccess(request, using: client)
-        guard latest.actions.contains(.saveDraft) else { throw ComposerAction.denied }
-        let current = try request.draft(latest.source.object)
-        guard current["revision"] == request.body["revision"] else { throw ComposerAction.stale }
         var fields = request.destination
         if text.isEmpty && request.reply == nil {
             fields["draft_message"] = NSNull()
@@ -45,12 +54,14 @@ extension MessageSender {
             draft["reply_to"] = request.replyTarget
             fields["draft_message"] = draft
         }
-        try await verify(request, using: client)
+        try await verifyWrite(request, using: client)
+        let current = try await currentDraft(request, using: client)
+        guard current["revision"] == request.body["revision"] else { throw ComposerAction.stale }
         let result = try await perform("setChatDraftMessage", fields, using: client)
         guard result.object.type == "ok" else { throw ComposerAction.unconfirmed }
         let fresh = try await composerAccess(request, using: client)
         guard fresh.actions.contains(.draft) else { throw ComposerAction.denied }
-        let saved = try request.draft(fresh.source.object)
+        let saved = try await currentDraft(request, using: client)
         guard saved["text"] == request.body["text"], saved["reply_to"] == request.body["reply_to"] else { throw ComposerAction.unconfirmed }
         return ["draft": saved]
     }

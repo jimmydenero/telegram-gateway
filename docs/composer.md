@@ -1,5 +1,11 @@
 # Account composer v1
 
+[Motley #2783](https://app.motley.io/i/work_item/2783) tracks the personal
+composer integration, including agent approvals. The Motley caller authorizes
+uploaded files and binds write approval to the login, destination and exact
+payload before invoking the gateway. The gateway stages inline album bytes
+temporarily for TDLib using the same media format as a single send.
+
 Use the owner token or a linked Motley connection and a monitored chat. Ordinary
 app grants cannot read unsent text or change a draft or schedule. The gateway
 checks the live Telegram login and chat rights on each call. It never queues a
@@ -83,7 +89,9 @@ login, chat and topic. An ID here cannot address a delivered message.
 ```
 
 Only confirmed, outgoing, one-time text schedules are supported. A list
-containing unsupported content in that destination fails explicitly. Manage
+containing unsupported content in that destination fails explicitly. You can
+still update or cancel a known text schedule by ID and revision when other
+entries have unsupported content. Manage
 forwarded messages, media, repeats and send-when-online in Telegram.
 
 ## Cloud drafts

@@ -2,23 +2,36 @@ import Foundation
 import TDLibClient
 
 struct ComposerAccess: Sendable {
-    let source: JSONBox
     var actions: [ComposerAction] = []
     var media: Set<String> = []
 }
 
 extension MessageSender {
+    func composerChat(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> JSONBox? {
+        let raw = try await perform("getChat", ["chat_id": request.chat], using: client)
+        let info = raw.object
+        guard info.type == "chat", info.int64("id") == request.chat,
+              let protection = info["has_protected_content"], (try? JSONValue.convert(protection)) == false,
+              info.object("block_list") == nil else { return nil }
+        if let sender = info.object("message_sender_id"),
+           sender.type != "messageSenderUser" || sender.int64("user_id") != request.login { return nil }
+        return raw
+    }
+
+    func composerTopic(_ topic: Int64, chat: Int64, using client: any TDLibRequesting) async throws -> JSONBox? {
+        let source = try await perform("getForumTopic", ["chat_id": chat, "forum_topic_id": topic], using: client)
+        guard source.object.type == "forumTopic", let details = source.object.object("info"), details.int64("chat_id") == chat,
+              details.int64("forum_topic_id") == topic, details.bool("is_closed") == false,
+              details.bool("is_hidden") == false else { return nil }
+        return source
+    }
+
     func composerAccess(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> ComposerAccess {
         let chat = request.chat
-        let raw = try await perform("getChat", ["chat_id": chat], using: client)
-        let denied = ComposerAccess(source: raw)
+        let denied = ComposerAccess()
+        guard let raw = try await composerChat(request, using: client),
+              let type = raw.object.object("type") else { return denied }
         let info = raw.object
-        guard info.type == "chat", info.int64("id") == chat, let type = info.object("type"),
-              let protection = info["has_protected_content"], (try? JSONValue.convert(protection)) == false,
-              info.object("block_list") == nil else { return denied }
-        if let sender = info.object("message_sender_id"),
-           sender.type != "messageSenderUser" || sender.int64("user_id") != request.login { return denied }
-
         var permissions = info.object("permissions") ?? [:]
         var privileged = false
         var forum = false
@@ -44,16 +57,11 @@ extension MessageSender {
         default: return denied
         }
 
-        var source = raw
         if let topic = request.topic {
-            guard forum else { return denied }
-            source = try await perform("getForumTopic", ["chat_id": chat, "forum_topic_id": topic], using: client)
-            guard source.object.type == "forumTopic", let details = source.object.object("info"), details.int64("chat_id") == chat,
-                  details.int64("forum_topic_id") == topic, details.bool("is_closed") == false,
-                  details.bool("is_hidden") == false else { return denied }
+            guard forum, try await composerTopic(topic, chat: chat, using: client) != nil else { return denied }
         } else if forum { return denied } // Never let Telegram choose the general topic implicitly.
 
-        var access = ComposerAccess(source: source)
+        var access = ComposerAccess()
         if privileged || permissions.bool("can_send_basic_messages") == true {
             access.actions = [.list, .schedule, .update, .cancel, .draft, .saveDraft]
             if forum { access.actions.append(.send) }
@@ -70,6 +78,9 @@ extension MessageSender {
         let access = try await composerAccess(request, using: client)
         guard access.actions.contains(request.action), media.isSubset(of: access.media) else { throw ComposerAction.denied }
         try await verify(request, using: client)
+        // TDLib may silently drop a missing reply. Check again after file staging
+        // and rights lookups, before the final draft comparison or clock check.
+        if let reply = request.reply { try await checkComposerReply(reply, request, using: client) }
     }
 
     func checkComposerReply(_ id: Int64, _ request: ComposerRequest, using client: any TDLibRequesting) async throws {
