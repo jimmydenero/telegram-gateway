@@ -412,6 +412,13 @@ $ tgw grants list --all           # include revoked grants
 
 Revoking is immediate and permanent; the app has to request access again.
 
+### `tgw composer`
+
+Use `tgw composer <action> '<JSON>' --account <id> --chat <chat_id>` for
+[scheduled messages, drafts, albums and forum topics](composer.md). Specify the
+account and login even for reads. Writes ask first unless given `--yes`.
+Run the in-process fake tests with `swift test --filter Composer`.
+
 ### `tgw send`
 
 Sends a text message as you, through the running gateway, to a monitored chat. It shows the

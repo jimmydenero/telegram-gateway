@@ -7,7 +7,7 @@ struct ScheduledText: Sendable {
     let reply: Int64?
 
     init(_ message: JSONObject, request: ComposerRequest) throws {
-        guard message.int64("chat_id") == request.chat, request.matchesTopic(message),
+        guard message.type == "message", message.int64("chat_id") == request.chat, request.matchesTopic(message),
               message.object("sending_state") == nil, message.bool("is_outgoing") == true,
               message.object("sender_id")?.type == "messageSenderUser",
               message.object("sender_id")?.int64("user_id") == request.login,
@@ -70,8 +70,10 @@ extension MessageSender {
         let properties = try await perform("getMessageProperties", ["chat_id": request.chat, "message_id": row.nativeId], using: client)
         let cancel = request.action == .cancel
         let permission = cancel ? "can_be_deleted_for_all_users" : "can_edit_scheduling_state"
-        guard properties.object.bool(permission) == true else { throw ComposerAction.denied }
-        try await verify(request, using: client)
+        guard properties.object.type == "messageProperties", properties.object.bool(permission) == true else { throw ComposerAction.denied }
+        try await verifyWrite(request, using: client)
+        let latest = try await currentSchedule(request, using: client)
+        guard latest.json["revision"] == row.json["revision"] else { throw ComposerAction.stale }
         if cancel {
             let result = try await perform("deleteMessages", [
                 "chat_id": request.chat, "message_ids": [row.nativeId], "revoke": true,

@@ -69,7 +69,7 @@ import Testing
         func row(_ state: JSONObject) -> JSONBox {
             var message = Fixtures.message(chatId: Fixtures.groupId, id: 1, sender: Fixtures.userSender(11),
                                            isOutgoing: true, content: Fixtures.textContent("Later"), canBeSaved: true).object
-            message["id"] = ((state.int64("send_date") ?? 0) << 21) | 12
+            message["id"] = (((state.int64("send_date") ?? 0) - (1 << 30)) << 21) | 12
             message["scheduling_state"] = state
             return JSONBox(message)
         }
@@ -101,12 +101,21 @@ import Testing
             #expect(created.json["chat_id"] == .id(Self.chat))
             #expect(created.json["version"] == 1)
             #expect(created.json["action"] == "schedule")
-            let replay = try await client.call(.post, path + "schedule", token: token, body: schedule, headers: [(key, "one")])
+            var retry = try #require(schedule.objectValue)
+            retry["idempotency_key"] = "one"
+            let replay = try await client.call(.post, path + "schedule", token: token, body: .object(retry))
             #expect(replay.json == created.json)
+            retry["text"] = "Changed"
+            let conflict = try await client.call(.post, path + "schedule", token: token, body: .object(retry))
+            #expect(conflict.code == "idempotency_conflict")
             let list = try await client.call(.post, path + "list", token: token, body: ["login_user_id": "11"])
             #expect(list.json["messages"]?[0] == created.json["message"])
             let id = try #require(created.json["message"]?["id"])
             let revision = try #require(created.json["message"]?["revision"])
+            let close = try await client.call(.post, path + "update", token: token, body: [
+                "id": id, "revision": revision, "send_at": 1790000005, "login_user_id": "11", "idempotency_key": "close",
+            ])
+            #expect(close.status == 400)
             let update: JSONValue = ["id": id, "revision": revision, "send_at": 1790000240, "login_user_id": "11", "idempotency_key": "two"]
             let updated = try await client.call(.post, path + "update", token: token, body: update)
             #expect(updated.json["message"]?["send_at"] == 1790000240)
@@ -130,7 +139,7 @@ import Testing
         #expect(await fake.requests(ofType: "editMessageSchedulingState").count == 1)
         let deletes = await fake.requests(ofType: "deleteMessages")
         #expect(deletes.count == 1)
-        #expect(deletes.first?.object["message_ids"] as? [Int64] == [(Int64(1790000240) << 21) | 12])
+        #expect(deletes.first?.object["message_ids"] as? [Int64] == [((Int64(1790000240) - (1 << 30)) << 21) | 12])
     }
 
     @Test func noFallbackAcrossClockAndRightsChanges() async throws {
@@ -272,5 +281,49 @@ extension ComposerRouteTests {
         #expect(contents.map(\.type) == ["inputMessagePhoto", "inputMessageVideo"])
         #expect(contents.first?.object("caption")?.string("text") == "Hi")
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+}
+
+extension ComposerRouteTests {
+    @Test func unsupportedDestinationsNeverDispatch() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        await State().configure(app.tdlib)
+        let request: JSONValue = ["login_user_id": "11", "text": "Later", "send_at": 1790000120, "idempotency_key": "write"]
+        try await app.application.test(.router) { client in
+            let channel = "/v1/accounts/default/chats/\(Fixtures.channelId)/composer/schedule"
+            let blocked = try await client.call(.post, channel, token: Self.token, body: request)
+            #expect(blocked.status == 403)
+            for type in ["chatTypeSecret", "chatTypeSupergroup"] {
+                await app.tdlib.add(chat: JSONBox([
+                    "@type": "chat", "id": Self.chat, "has_protected_content": type == "chatTypeSupergroup",
+                    "permissions": ["can_send_basic_messages": true],
+                    "type": ["@type": type, "supergroup_id": Fixtures.groupSupergroupId, "is_channel": false] as JSONObject,
+                ]))
+                let result = try await client.call(.post, Self.path + "schedule", token: Self.token, body: request)
+                #expect(result.status == 403)
+            }
+            let unscoped = try await client.call(.post, "/v1/chats/\(Self.chat)/composer/schedule", token: Self.token, body: request)
+            #expect(unscoped.status == 404)
+        }
+        #expect(await app.tdlib.requests(ofType: "sendMessage").isEmpty)
+    }
+
+    @Test func missingConfirmationCannotBecomeAnImmediateRetry() async throws {
+        let app = try await App()
+        try await app.monitorDefaults()
+        await State().configure(app.tdlib)
+        await app.tdlib.on("sendMessage") { _ in Self.sent(91).object }
+        let body: JSONValue = ["login_user_id": "11", "text": "Later", "send_at": 1790000120, "idempotency_key": "uncertain"]
+        try await app.application.test(.router) { client in
+            let path = Self.path + "schedule"
+            let first = try await client.call(.post, path, token: Self.token, body: body)
+            #expect(first.status >= 400)
+            let retry = try await client.call(.post, path, token: Self.token, body: body)
+            #expect(retry.code == "composer_pending")
+        }
+        let requests = await app.tdlib.requests(ofType: "sendMessage")
+        #expect(requests.count == 1)
+        #expect(requests.first?.object.object("options")?.object("scheduling_state")?.int("send_date") == 1790000120)
     }
 }

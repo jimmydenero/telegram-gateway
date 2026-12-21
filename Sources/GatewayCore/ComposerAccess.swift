@@ -13,7 +13,7 @@ extension MessageSender {
         let raw = try await perform("getChat", ["chat_id": chat], using: client)
         let denied = ComposerAccess(source: raw)
         let info = raw.object
-        guard info.int64("id") == chat, let type = info.object("type"),
+        guard info.type == "chat", info.int64("id") == chat, let type = info.object("type"),
               let protection = info["has_protected_content"], (try? JSONValue.convert(protection)) == false,
               info.object("block_list") == nil else { return denied }
         if let sender = info.object("message_sender_id"),
@@ -48,7 +48,7 @@ extension MessageSender {
         if let topic = request.topic {
             guard forum else { return denied }
             source = try await perform("getForumTopic", ["chat_id": chat, "forum_topic_id": topic], using: client)
-            guard let details = source.object.object("info"), details.int64("chat_id") == chat,
+            guard source.object.type == "forumTopic", let details = source.object.object("info"), details.int64("chat_id") == chat,
                   details.int64("forum_topic_id") == topic, details.bool("is_closed") == false,
                   details.bool("is_hidden") == false else { return denied }
         } else if forum { return denied } // Never let Telegram choose the general topic implicitly.
@@ -64,6 +64,14 @@ extension MessageSender {
         return access
     }
 
+    /// File preparation and message lookups can take time. Re-read destination
+    /// policy before committing to a Telegram write.
+    func verifyWrite(_ request: ComposerRequest, media: Set<String> = [], using client: any TDLibRequesting) async throws {
+        let access = try await composerAccess(request, using: client)
+        guard access.actions.contains(request.action), media.isSubset(of: access.media) else { throw ComposerAction.denied }
+        try await verify(request, using: client)
+    }
+
     func checkComposerReply(_ id: Int64, _ request: ComposerRequest, using client: any TDLibRequesting) async throws {
         let fields: JSONObject = ["chat_id": request.chat, "message_id": MessageId.toInternal(id)]
         let target: JSONBox
@@ -77,6 +85,6 @@ extension MessageSender {
               message.object("sending_state") == nil, message.object("scheduling_state") == nil,
               request.matchesTopic(message), !Translator.isProtected(message) else { throw ComposerAction.denied }
         let properties = try await perform("getMessageProperties", fields, using: client)
-        guard properties.object.bool("can_be_replied") == true else { throw ComposerAction.denied }
+        guard properties.object.type == "messageProperties", properties.object.bool("can_be_replied") == true else { throw ComposerAction.denied }
     }
 }

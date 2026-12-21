@@ -137,7 +137,6 @@ extension MessageSender {
     }
 
     func compose(_ request: ComposerRequest, store: Store) async throws -> JSONObjectValue {
-        try await checkAccess(.messagesSend, chats: [request.chat], as: .admin)
         var client = try await telegram.requireLive()
         if let host = client as? TelegramHost { client = try await host.currentClient() }
         try await verify(request, using: client)
@@ -147,6 +146,7 @@ extension MessageSender {
         defer { if request.action.writes { composing.remove(request.chat) } }
         let access = try await composerAccess(request, using: client)
         if request.action == .capabilities {
+            try await verify(request, using: client)
             return ["actions": .array(access.actions.map { .string($0.rawValue) })]
         }
         guard access.actions.contains(request.action) else { throw ComposerAction.denied }
@@ -162,11 +162,15 @@ extension MessageSender {
             return result
         }
 
-        let fingerprint = request.digest([.string(request.action.rawValue), .object(request.body)])
+        // The transport may switch between the HTTP header and the JSON field on retry.
+        var payload = request.body
+        payload["idempotency_key"] = nil
+        let fingerprint = request.digest([.string(request.action.rawValue), .object(payload)])
         if var previous = try await store.claimComposer(key, fingerprint: fingerprint) {
             if request.action == .update {
                 let current = try await currentSchedule(request, using: client)
                 guard current.json["revision"] == previous["message"]?["revision"] else { throw ComposerAction.stale }
+                try await verify(request, using: client)
                 return ["message": current.json]
             }
             // The request already contains the original text for schedule and save.
@@ -176,6 +180,7 @@ extension MessageSender {
                     previous[field] = .object(row)
                 }
             }
+            try await verify(request, using: client)
             return previous
         }
         _ = try await limitAndRequireLive(.admin)
@@ -183,7 +188,7 @@ extension MessageSender {
         let result: JSONObjectValue
         switch request.action {
         case .schedule, .album, .send:
-            result = try await composerSend(request, access: access, using: client)
+            result = try await composerSend(request, using: client)
         case .update, .cancel:
             result = try await changeSchedule(request, using: client)
         case .saveDraft:

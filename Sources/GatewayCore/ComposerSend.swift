@@ -2,17 +2,16 @@ import Foundation
 import TDLibClient
 
 extension MessageSender {
-    func composerSend(_ request: ComposerRequest, access: ComposerAccess,
-                      using client: any TDLibRequesting) async throws -> JSONObjectValue {
+    func composerSend(_ request: ComposerRequest, using client: any TDLibRequesting) async throws -> JSONObjectValue {
         var fields = request.destination
         fields["reply_to"] = request.replyTarget
         var options: JSONObject = ["@type": "messageSendOptions", "disable_notification": request.silent]
         if request.action == .album {
             fields["options"] = options
-            return try await album(request, fields: fields, access: access, using: client)
+            return try await album(request, fields: fields, using: client)
         }
         fields["input_message_content"] = try SendInput(request.body).content
-        try await verify(request, using: client)
+        try await verifyWrite(request, using: client)
         if request.action == .schedule {
             options["scheduling_state"] = try await schedulingState(request, using: client).object
         }
@@ -30,7 +29,7 @@ extension MessageSender {
         return ["message_ids": .array([.id(id)])]
     }
 
-    private func album(_ request: ComposerRequest, fields: JSONObject, access: ComposerAccess,
+    private func album(_ request: ComposerRequest, fields: JSONObject,
                        using client: any TDLibRequesting) async throws -> JSONObjectValue {
         guard let uploadDirectory, let media = request.body["media"]?.arrayValue, (2...10).contains(media.count) else {
             throw APIError.invalidRequest("media", "expected 2 to 10 photos or videos")
@@ -41,9 +40,7 @@ extension MessageSender {
                   index == 0 || item["caption"] == nil, item["kind"] == "photo" || item["kind"] == "video" else {
                 throw ComposerAction.unsupported
             }
-            let input = try SendInput(["media": value])
-            guard access.media.contains(input.kind) else { throw ComposerAction.denied }
-            return input
+            return try SendInput(["media": value])
         }
 
         var directories: [URL] = []
@@ -66,13 +63,13 @@ extension MessageSender {
             contents.append(content)
         }
 
-        try await verify(request, using: client)
+        try await verifyWrite(request, media: Set(inputs.map(\.kind)), using: client)
         var payload = fields
         payload["input_message_contents"] = contents
         let batch = try await perform("sendMessageAlbum", payload, using: client)
         dispatched = true
         // A malformed result can still be in flight. Leave those files to stale upload cleanup.
-        guard let rows = batch.object["messages"] as? [JSONObject], rows.count == inputs.count,
+        guard batch.object.type == "messages", let rows = batch.object["messages"] as? [JSONObject], rows.count == inputs.count,
               rows.allSatisfy({ $0.int64("chat_id") == request.chat }),
               Set(rows.compactMap { $0.int64("id") }).count == inputs.count else { throw ComposerAction.unconfirmed }
 
@@ -99,9 +96,10 @@ extension MessageSender {
 
 extension ComposerRequest {
     func confirmedId(_ message: JSONObject, checkReply: Bool) throws -> Int64 {
-        guard let id = message.int64("id"), id > 0, id == MessageId.toInternal(MessageId.toPublic(id)),
+        guard message.type == "message", let id = message.int64("id"), id > 0, id == MessageId.toInternal(MessageId.toPublic(id)),
               message.int64("chat_id") == chat, matchesTopic(message),
-              message.bool("is_outgoing") == true, message.object("sender_id")?.int64("user_id") == login,
+              message.bool("is_outgoing") == true, message.object("sender_id")?.type == "messageSenderUser",
+              message.object("sender_id")?.int64("user_id") == login,
               message.object("sending_state") == nil, message.object("scheduling_state") == nil else {
             throw ComposerAction.unconfirmed
         }
