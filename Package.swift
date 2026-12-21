@@ -135,6 +135,7 @@ let package = Package(
         .testTarget(
             name: "GatewayServerTests",
             dependencies: [
+                "tgw",
                 "GatewayServer",
                 "GatewayCore",
                 "GatewayTestSupport",

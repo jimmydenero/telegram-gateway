@@ -229,19 +229,21 @@ public actor Translator {
             guard let message = update.object("message") else { return [] }
             // A message the user is still sending has a local id; the final one arrives with
             // updateMessageSendSucceeded.
-            if message.object("sending_state") != nil { return [] }
+            if message.object("sending_state") != nil || message.object("scheduling_state") != nil { return [] }
             return [.messageNew(try await translateMessage(message))]
 
         case "updateMessageSendSucceeded":
-            guard let message = update.object("message") else { return [] }
+            guard let message = update.object("message"), message.object("scheduling_state") == nil else { return [] }
             return [.messageNew(try await translateMessage(message))]
 
         case "updateMessageEdited":
-            guard let chatId = update.int64("chat_id"), let messageId = update.int64("message_id") else { return [] }
+            guard let chatId = update.int64("chat_id"), let messageId = update.int64("message_id"),
+                  Self.isDeliveredId(messageId) else { return [] }
             return try await edited(chatId: chatId, messageId: messageId, editDate: update.int("edit_date") ?? 0)
 
         case "updateMessageContent":
-            guard let chatId = update.int64("chat_id"), let messageId = update.int64("message_id") else { return [] }
+            guard let chatId = update.int64("chat_id"), let messageId = update.int64("message_id"),
+                  Self.isDeliveredId(messageId) else { return [] }
             if let content = update.object("new_content"), content.type == "messagePoll" {
                 // A vote or a poll being closed: not an edit, but the poll's new state.
                 guard let poll = Translator.poll(of: content) else { return [] }
@@ -254,7 +256,8 @@ public actor Translator {
             return try await edited(chatId: chatId, messageId: messageId, editDate: nil)
 
         case "updateMessageInteractionInfo":
-            guard let chatId = update.int64("chat_id"), let messageId = update.int64("message_id") else { return [] }
+            guard let chatId = update.int64("chat_id"), let messageId = update.int64("message_id"),
+                  Self.isDeliveredId(messageId) else { return [] }
             // Also sent for view and forward counts; only a change of reactions is an event.
             let reactions = Translator.reactions(of: update.object("interaction_info"))
             let publicId = MessageId.toPublic(messageId)
@@ -417,14 +420,17 @@ public actor Translator {
 
     // MARK: Chat state
 
+    /// Local and scheduled ids can share their high bits with a delivered message.
+    private static func isDeliveredId(_ id: Int64) -> Bool {
+        id > 0 && MessageId.toInternal(MessageId.toPublic(id)) == id
+    }
+
     /// Clear translation caches for both provider updates and acknowledgements.
     /// Only the monitor knows which removals were successfully published.
     func translateDeletion(chat: Int64, ids: [Int64]) -> [Int64] {
         var publicIds: [Int64] = []
-        for internalId in ids where internalId > 0 {
-            // A dropped send can share its high bits with an unrelated server message.
+        for internalId in ids where Self.isDeliveredId(internalId) {
             let id = MessageId.toPublic(internalId)
-            guard MessageId.toInternal(id) == internalId else { continue }
             publicIds.append(id)
             let key = MessageKey(chatId: chat, messageId: id)
             lastReactions[key] = nil
@@ -507,6 +513,7 @@ public actor Translator {
     /// not an edit and produces nothing.
     private func edited(chatId: Int64, messageId: Int64, editDate: Int?) async throws -> [Translated] {
         let message = try await tdlib.request("getMessage", ["chat_id": chatId, "message_id": messageId]).object
+        guard message.object("scheduling_state") == nil else { return [] }
         let date = max(editDate ?? 0, message.int("edit_date") ?? 0)
         guard date > 0 else { return [] }
         let key = EditKey(chatId: chatId, messageId: messageId, editDate: date)
@@ -584,7 +591,7 @@ public actor Translator {
 
     /// At the pinned TDLib revision saving is a message flag. Native forwarding
     /// is a separate messageProperties decision, enforced by forwardMessages.
-    private static func isProtected(_ message: JSONObject) -> Bool {
+    static func isProtected(_ message: JSONObject) -> Bool {
         // Foundation can bridge a JSON number 1 to Bool. Require an actual JSON true.
         func allowsSaving(_ object: JSONObject) -> Bool {
             guard let value = object["can_be_saved"] else { return false }

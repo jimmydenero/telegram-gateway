@@ -17,7 +17,7 @@ struct TGW: AsyncParsableCommand {
             commands refuse to run while the daemon holds TDLib.
             """,
         subcommands: [
-            DaemonCommand.self, Health.self, AccountsCommand.self, MonitorCommand.self, RequestsCommand.self, GrantsCommand.self, EventsCommand.self, Search.self, Send.self, React.self, Edit.self, DeletionCommand.self, Forward.self, Vote.self, ReadCommand.self, ChatCommand.self, GroupCommand.self, LinkCommand.self, SecretsCommand.self,
+            DaemonCommand.self, Health.self, AccountsCommand.self, MonitorCommand.self, RequestsCommand.self, GrantsCommand.self, EventsCommand.self, Search.self, Send.self, React.self, Edit.self, DeletionCommand.self, Forward.self, Vote.self, ReadCommand.self, ChatCommand.self, GroupCommand.self, ComposerCommand.self, LinkCommand.self, SecretsCommand.self,
             Login.self, Whoami.self, Chats.self, Watch.self, Logout.self,
         ]
     )
